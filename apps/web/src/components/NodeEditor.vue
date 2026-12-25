@@ -77,11 +77,13 @@
       </div>
     </div>
 
+    <p v-if="error" class="err-text" role="alert">{{ error }}</p>
+    <p class="muted mock-note">离线 Mock 模式：分镜脚本、示意图为模拟产物；生成视频返回随仓库附带的 8 秒 MP4 小样，不依赖分镜图，也不会调用真实模型。</p>
     <div class="actions">
       <button @click="save">保存</button>
-      <button class="ghost" @click="gen('script')">生成分镜脚本</button>
-      <button class="ghost" :disabled="!node.shotScript" @click="gen('image')">生成示意图</button>
-      <button class="ghost" :disabled="!node.storyboardUrl" @click="gen('video')">生成视频</button>
+      <button class="ghost" @click="gen('script')">生成分镜脚本（Mock）</button>
+      <button class="ghost" @click="gen('image')">生成示意图（Mock）</button>
+      <button class="ghost" @click="gen('video')">生成 Mock 视频</button>
       <button class="danger" @click="remove">删除节点</button>
     </div>
   </div>
@@ -174,8 +176,12 @@ async function save() {
 
 async function gen(stage: 'script' | 'image' | 'video') {
   if (!props.node) return;
-  await api.post<GenerationTask>(`/projects/${props.node.projectId}/nodes/${props.node.id}/generate/${stage}`);
-  emit('changed');
+  try {
+    await api.post<GenerationTask>(`/projects/${props.node.projectId}/nodes/${props.node.id}/generate/${stage}`);
+    emit('changed');
+  } catch (e) {
+    error.value = (e as Error).message;
+  }
 }
 
 async function remove() {
@@ -200,6 +206,7 @@ label.muted { margin-top: 6px; }
 .chk input { width: auto; }
 .shots { border-top: 1px solid var(--border); padding-top: 8px; }
 .shot { padding: 3px 0; font-size: 12px; }
+.mock-note { font-size: 12px; margin: 4px 0 0; line-height: 1.5; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 .err-text { color: var(--err); font-size: 12px; margin: 0; }
 </style>

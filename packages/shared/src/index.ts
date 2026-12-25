@@ -189,6 +189,8 @@ export interface Release {
   variables: VariableDecl[];
   status: ReleaseStatus;        // 审核状态（§10.1 机审+人审）
   reviewNotes: string[];        // 机审判定理由
+  /** 发布时冻结的各节点时间轴 EDL（旧快照没有该字段，播放器按旧素材回退）。 */
+  timelines?: Record<string, Timeline>;
   createdAt: number;
 }
 
@@ -200,7 +202,7 @@ export interface PlayStats {
   optionCounts: Record<string, number>;   // optionId → 被选次数（分支选择分布）
 }
 
-// ---------- 剪辑器（§7）：编辑决策列表 EDL，预览零转码 ----------
+// ---------- 剪辑器（§7）：编辑决策列表 EDL；浏览器按 EDL 原生预览 ----------
 export interface TimelineClip {
   id: string;
   sourceUrl: string;            // 素材地址
@@ -234,6 +236,10 @@ export interface PlayState {
   nodeId: string;
   path: { nodeId: string; optionId?: string }[];
   variables: Record<string, number | boolean | string>;
+  /** 当前节点的 EDL 播放位置（秒）。旧存档缺省时从 0 开始。 */
+  playbackTimeSec?: number;
+  /** 该节点的时间轴标识，防止同一节点的新旧 EDL 混用播放进度。 */
+  timelineUpdatedAt?: number;
 }
 
 export interface SaveData {
@@ -250,3 +256,4 @@ export interface ApiErr { ok: false; error: string }
 export type ApiResp<T> = ApiOk<T> | ApiErr;
 
 export * from './expr.js';
+export * from './timeline.js';
