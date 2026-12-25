@@ -3,6 +3,7 @@
  * 接真实模型时新写一个 executor 注册进 registry 即可，队列/计费/重试不变。
  */
 import type { GenerationTask, Shot } from '@interactive-studio/shared';
+import { MOCK_VIDEO_DURATION_SEC, MOCK_VIDEO_URL } from './mock-media.js';
 
 export interface ExecuteContext {
   onProgress: (pct: number) => void;
@@ -83,7 +84,7 @@ export const mockImageExecutor: Executor = {
   },
 };
 
-// ---------- Mock 视频：SVG 占位 + 元数据（真实环境换成视频模型 URL） ----------
+// ---------- Mock 视频：随仓库分发的真实 H.264/MP4 小样片（真实环境换成视频模型 URL） ----------
 export const mockVideoExecutor: Executor = {
   name: 'mock-video',
   kind: 'video',
@@ -92,10 +93,11 @@ export const mockVideoExecutor: Executor = {
     // 视频是长任务：多分几段进度，让排队面板可观察
     for (let p = 10; p <= 90; p += 16) { ctx.onProgress(p); await sleep(400); }
     ctx.onProgress(100);
-    const durationSec = Number(task.input.params.durationSec ?? 5);
+    const requestedDurationSec = Number(task.input.params.durationSec ?? 5);
     return {
-      url: placeholderImage(`▶ ${task.label}`, task.resolvedPrompt ?? task.input.prompt, 1280, 720),
-      data: { durationSec, mock: true },
+      // 真实可离线播放的 MP4（非占位图）；data.durationSec 是素材实际长度，而非请求值。
+      url: MOCK_VIDEO_URL,
+      data: { durationSec: MOCK_VIDEO_DURATION_SEC, requestedDurationSec, mock: true },
     };
   },
 };

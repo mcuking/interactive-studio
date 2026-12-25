@@ -11,9 +11,10 @@
         </span>
         <span v-else-if="store.nodes.length" class="tag ok">树校验通过</span>
         <span v-if="store.project.status === 'published'" class="tag ok">已发布</span>
+        <button v-if="latestReleaseId" class="ghost" data-testid="open-release" @click="goRelease">查看发布快照</button>
         <button class="ghost" @click="addNode">+ 节点</button>
         <button class="ghost" @click="publish" :disabled="!store.nodes.length">发布</button>
-        <button class="ghost" @click="goPlay" :disabled="!playable">试玩 ▶</button>
+        <button class="ghost" data-testid="play-draft" @click="goPlay" :disabled="!playable">试玩草稿 ▶</button>
       </div>
     </header>
 
@@ -36,7 +37,7 @@
           :node="selected" :all-nodes="store.nodes"
           @changed="reload" @deleted="onDeleted"
         />
-        <TimelineEditor v-if="selected" :node-id="selected.id" :node-title="selected.sceneNo + ' ' + selected.title" />
+        <TimelineEditor v-if="selected" :node-id="selected.id" :node-title="selected.sceneNo + ' ' + selected.title" :video-url="selected.videoUrl" />
         <QueuePanel :project-id="projectId" :tasks="store.tasks" @changed="reload" />
       </aside>
     </div>
@@ -44,7 +45,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { onMounted, onUnmounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { api } from '../api';
 import { useStudioStore } from '../store';
@@ -55,7 +56,7 @@ import StoryCanvas from '../components/StoryCanvas.vue';
 import NodeEditor from '../components/NodeEditor.vue';
 import TimelineEditor from '../components/TimelineEditor.vue';
 import QueuePanel from '../components/QueuePanel.vue';
-import type { StoryNode } from '@interactive-studio/shared';
+import type { Release, StoryNode } from '@interactive-studio/shared';
 
 const route = useRoute();
 const router = useRouter();
@@ -64,12 +65,16 @@ const projectId = route.params.id as string;
 
 const selected = ref<StoryNode | null>(null);
 const issues = ref<{ level: string; message: string }[]>([]);
-const playable = computed(() => store.nodes.some(n => n.storyboardUrl || n.videoUrl));
+// 仅以后端成功返回的草稿准入结果为准；失败时保守禁用，不用本地旧 videoUrl 推测。
+const playable = ref(false);
+let playableToken = 0;
+const latestReleaseId = ref('');
 
 let timer: ReturnType<typeof setInterval>;
 
 onMounted(async () => {
   await store.loadAll(projectId);
+  await Promise.all([refreshDraftPlayable(), refreshLatestRelease()]);
   await validate();
   // 轮询任务进度（真实环境换 WebSocket 推送）
   timer = setInterval(async () => {
@@ -81,10 +86,33 @@ onUnmounted(() => clearInterval(timer));
 
 async function reload() {
   await store.loadAll(projectId);
+  await refreshDraftPlayable();
   if (selected.value) {
     selected.value = store.nodes.find(n => n.id === selected.value!.id) ?? null;
   }
   await validate();
+}
+async function refreshDraftPlayable() {
+  const token = ++playableToken;
+  // 每次重新核验先禁用，避免已删除/失效的 EDL 在请求期间仍可进入试玩。
+  playable.value = false;
+  try {
+    const r = await api.get<{ nodes: StoryNode[]; entryNodeId: string }>(`/projects/${projectId}/play`);
+    if (token !== playableToken) return;
+    // 与 /projects/:id/play 的准入保持一致：开始节点必须可播，忽略仅存在于其他节点或旧字段的素材。
+    playable.value = r.nodes.some(n => n.id === r.entryNodeId);
+  } catch {
+    // 网络/接口失败时保守禁用；本地节点缓存不是准入依据。
+    if (token === playableToken) playable.value = false;
+  }
+}
+async function refreshLatestRelease() {
+  try {
+    const r = await api.get<Release>(`/projects/${projectId}/releases`);
+    latestReleaseId.value = r.id;
+  } catch {
+    latestReleaseId.value = '';
+  }
 }
 async function validate() {
   if (!store.nodes.length) { issues.value = []; return; }
@@ -117,7 +145,8 @@ function onDeleted() {
 }
 async function publish() {
   try {
-    const r = await api.post<{ version: number; status: string; reviewNotes: string[] }>(`/projects/${projectId}/publish`);
+    const r = await api.post<{ id: string; version: number; status: string; reviewNotes: string[] }>(`/projects/${projectId}/publish`);
+    latestReleaseId.value = r.id;
     if (r.status === 'approved') {
       alert(`已发布 v${r.version}（机审通过，快照不可变）`);
     } else {
@@ -128,7 +157,8 @@ async function publish() {
     alert((e as Error).message);
   }
 }
-function goPlay() { router.push(`/play/${projectId}`); }
+function goPlay() { router.push(`/play/${projectId}?mode=draft`); }
+function goRelease() { if (latestReleaseId.value) router.push(`/release/${latestReleaseId.value}`); }
 </script>
 
 <style scoped>

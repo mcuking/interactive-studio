@@ -11,12 +11,18 @@ import { USE_MOCK_LLM, generateText } from './llm.js';
 import { machineReview } from './review.js';
 import { mockNpcReply } from './mock-npc.js';
 import { withStoryboardSnapshot } from './storyboard-snapshot.js';
-import type { StoryNode, Asset, VariableDecl, Release, PlayState, SaveData, Timeline, Plan } from '@interactive-studio/shared';
+import { normalizeTimelineTracks, isPlayableTimeline, isVideoSource, MOCK_VIDEO_DURATION_SEC } from '@interactive-studio/shared';
+import { MOCK_VIDEO_URL, sendMockVideo } from './mock-media.js';
+import { validateSaveRequest } from './play-state.js';
+import type { StoryNode, Asset, VariableDecl, Release, Timeline, Plan, TimelineTrack } from '@interactive-studio/shared';
 
 const ok = <T>(data: T) => ({ ok: true as const, data });
 const err = (error: string) => ({ ok: false as const, error });
 
 export function registerRoutes(app: FastifyInstance): void {
+  // ---------- 离线 Mock 媒体（支持 Range / HEAD，无外部存储依赖） ----------
+  app.get('/api/media/mock-video.mp4', (req, reply) => sendMockVideo(req.headers.range, reply));
+
   // ---------- 项目 ----------
   app.post('/api/projects', (req) => {
     const { title, idea, aspect, style } = req.body as Record<string, string>;
@@ -282,7 +288,20 @@ export function registerRoutes(app: FastifyInstance): void {
     const nodes = store.listNodes(id);
     const start = nodes.find(n => n.isStart);
     if (!start) return err('缺少开始节点');
-    return ok({ nodes: nodes.filter(n => n.videoUrl || n.storyboardUrl), entryNodeId: start.id });
+    const savedTimelines = new Map(nodes.map(n => [n.id, store.getTimeline(n.id)] as const));
+    // 草稿准入：已保存 EDL 是权威版本，至少含一段有效可播视频；没有已保存 EDL 时才看旧 videoUrl。
+    // 旧 SVG 示意图、空/无效 EDL、静音/隐藏但含有效片段的 EDL 的取舍见 isPlayableTimeline。
+    const timelines: Record<string, Timeline> = {};
+    const playable = nodes.filter(n => {
+      const saved = savedTimelines.get(n.id);
+      if (saved) {
+        if (!isPlayableTimeline(saved)) return false;
+        timelines[n.id] = saved;
+        return true;
+      }
+      return isVideoSource(n.videoUrl);
+    });
+    return ok({ nodes: playable, entryNodeId: start.id, timelines });
   });
 
   // ---------- 发布快照（§10.1） ----------
@@ -299,6 +318,11 @@ export function registerRoutes(app: FastifyInstance): void {
     const { synopsis, coverUrl } = (req.body ?? {}) as { synopsis?: string; coverUrl?: string };
     // 机审：内容安全 + 结构完整性
     const review = machineReview(project.title, synopsis ?? project.idea, nodes);
+    const timelines: Record<string, Timeline> = {};
+    for (const node of nodes) {
+      const saved = store.getTimeline(node.id);
+      if (saved) timelines[node.id] = saved;
+    }
     const release = store.createRelease(id, {
       title: project.title,
       synopsis: synopsis ?? project.idea,
@@ -306,6 +330,7 @@ export function registerRoutes(app: FastifyInstance): void {
       nodes, entryNodeId: start.id, variables: project.variables,
       status: review.status === 'approved' ? 'approved' : 'rejected',
       reviewNotes: review.notes,
+      timelines,
     });
     if (review.status === 'approved') store.updateProject(id, { status: 'published' });
     return ok(release);
@@ -325,10 +350,10 @@ export function registerRoutes(app: FastifyInstance): void {
   // ---------- 存档（断点续播，§8.2） ----------
   app.post('/api/releases/:id/saves', (req) => {
     const { id } = req.params as { id: string };
-    const { playerKey, state } = req.body as { playerKey: string; state: PlayState };
-    if (!playerKey || !state) return err('playerKey 和 state 必填');
     if (!store.getRelease(id)) return err('Release 不存在');
-    const save = store.upsertSave({ releaseId: id, playerKey, state });
+    const checked = validateSaveRequest(req.body);
+    if (!checked.ok) return err(checked.error);
+    const save = store.upsertSave({ releaseId: id, playerKey: checked.playerKey, state: checked.state });
     return ok(save);
   });
   app.get('/api/releases/:id/saves/:playerKey', (req) => {
@@ -367,24 +392,28 @@ export function registerRoutes(app: FastifyInstance): void {
     const { nodeId } = req.params as { nodeId: string };
     const t = store.getTimeline(nodeId);
     if (t) return ok(t);
-    // 默认时间轴：一条视频轨，装入节点视频
+    // 默认时间轴：一条视频轨，装入节点视频（旧版 Mock 的 SVG 占位图不算视频）
     const node = store.getNode(nodeId);
     if (!node) return err('节点不存在');
+    const source = node.videoUrl && node.videoUrl !== '' && !node.videoUrl.startsWith('data:image/') ? node.videoUrl : null;
+    const duration = source === MOCK_VIDEO_URL ? MOCK_VIDEO_DURATION_SEC : 5;
     const fallback: Timeline = {
       nodeId, updatedAt: Date.now(),
       tracks: [{
         id: nanoid(8), kind: 'video', muted: false,
-        clips: node.videoUrl
-          ? [{ id: nanoid(8), sourceUrl: node.videoUrl, in: 0, out: 5, volume: 1, transition: 'cut' }]
+        clips: source
+          ? [{ id: nanoid(8), sourceUrl: source, in: 0, out: duration, volume: 1, transition: 'cut' }]
           : [],
       }],
     };
     return ok(fallback);
   });
-  app.put('/api/nodes/:nodeId/timeline', (req) => {
+  app.put('/api/nodes/:nodeId/timeline', (req, reply) => {
     const { nodeId } = req.params as { nodeId: string };
-    const body = req.body as Omit<Timeline, 'nodeId' | 'updatedAt'>;
-    const t: Timeline = { ...body, nodeId, updatedAt: Date.now() };
+    if (!store.getNode(nodeId)) return reply.code(404).send(err('节点不存在'));
+    const checked = normalizeTimelineTracks(req.body);
+    if (!checked.ok) return reply.code(400).send(err(checked.error));
+    const t: Timeline = { nodeId, tracks: checked.tracks as TimelineTrack[], updatedAt: Date.now() };
     store.upsertTimeline(t);
     return ok(t);
   });
