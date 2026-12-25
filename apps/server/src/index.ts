@@ -1,11 +1,23 @@
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import { registerRoutes } from './routes.js';
+import { registerExecutor } from './executors.js';
+import { realExecutors } from './executors-real.js';
+import { USE_MOCK_LLM } from './llm.js';
 
 const app = Fastify({ logger: true });
 await app.register(cors, { origin: true });
 
 app.get('/api/health', () => ({ ok: true, service: 'interactive-studio-server' }));
+
+// 注册真实 executor（配置了 API key 才会出现）；未配置时全部走 mock
+for (const e of realExecutors()) {
+  registerExecutor(e);
+  console.log(`[executor] registered real: ${e.name} (${e.kind})`);
+}
+if (USE_MOCK_LLM) {
+  console.log('[llm] LLM_API_KEY 未配置，剧本/NPC 对话走 Mock');
+}
 
 registerRoutes(app);
 

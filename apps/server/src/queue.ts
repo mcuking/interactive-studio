@@ -4,7 +4,7 @@
  * 失败自动重试 ≤3 次（指数退避），成功后回写节点/资产产物。
  */
 import { store } from './store.js';
-import { getExecutor } from './executors.js';
+import { getExecutor, getRealExecutorByKind } from './executors.js';
 import { assemblePrompt } from './prompt-assembler.js';
 import type { GenerationTask, StoryNode } from '@interactive-studio/shared';
 
@@ -16,14 +16,18 @@ type TaskDraft = Omit<GenerationTask, 'id' | 'createdAt' | 'status' | 'progress'
 
 /** 任务提交前的统一入口：装配 @引用 + 费用预估 */
 export function submitTask(draft: TaskDraft): GenerationTask | { error: string } {
-  const executor = getExecutor(draft.executor);
-  if (!executor) return { error: `未知 executor: ${draft.executor}` };
+  // 优先用同 kind 的真实 executor（配置了 API key 时），否则用 draft 指定的（通常是 mock）
+  const real = getRealExecutorByKind(draft.kind);
+  const executorName = real?.name ?? draft.executor;
+  const executor = getExecutor(executorName);
+  if (!executor) return { error: `未知 executor: ${executorName}` };
 
   const assets = store.listAssets(draft.projectId);
   const resolved = assemblePrompt(draft.input.prompt, assets);
 
   const task = store.createTask({
     ...draft,
+    executor: executorName,
     costEstimate: executor.estimate({ ...draft } as GenerationTask),
     input: { ...draft.input, refImages: resolved.referenceImages },
     resolvedPrompt: resolved.text,
