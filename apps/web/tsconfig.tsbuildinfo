@@ -1,0 +1,1 @@
+{"root":["./src/api.ts","./src/main.ts","./src/store.ts","./src/utils.ts","./src/app.vue","./src/components/assetpanel.vue","./src/components/nodeeditor.vue","./src/components/pipelinepanel.vue","./src/components/queuepanel.vue","./src/components/storycanvas.vue","./src/views/homeview.vue","./src/views/playview.vue","./src/views/studioview.vue"],"version":"5.9.3"}

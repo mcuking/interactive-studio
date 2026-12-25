@@ -1,0 +1,277 @@
+/**
+ * API 路由：项目 / 剧本流水线 / 剧情树 / 资产 / 生成任务 / 播放
+ */
+import type { FastifyInstance } from 'fastify';
+import { nanoid, store } from './store.js';
+import { validateTree } from './graph.js';
+import { submitTask, pump } from './queue.js';
+import { mockPlans, mockOutline, mockOutlineQuestions, mockStoryNodes } from './mock-story.js';
+import type { StoryNode, Asset } from '@interactive-studio/shared';
+
+const ok = <T>(data: T) => ({ ok: true as const, data });
+const err = (error: string) => ({ ok: false as const, error });
+
+export function registerRoutes(app: FastifyInstance): void {
+  // ---------- 项目 ----------
+  app.post('/api/projects', (req) => {
+    const { title, idea, aspect, style } = req.body as Record<string, string>;
+    if (!title || !idea) return err('title 和 idea 必填');
+    return ok(store.createProject({
+      title, idea,
+      aspect: aspect === '9:16' ? '9:16' : '16:9',
+      style: style || '写实电影感',
+      status: 'draft',
+    }));
+  });
+  app.get('/api/projects', () => ok(store.listProjects()));
+  app.get('/api/projects/:id', (req) => {
+    const p = store.getProject((req.params as { id: string }).id);
+    return p ? ok(p) : err('项目不存在');
+  });
+
+  // ---------- 剧本流水线（Mock LLM） ----------
+  app.post('/api/projects/:id/plans', (req) => {
+    const p = store.getProject((req.params as { id: string }).id);
+    if (!p) return err('项目不存在');
+    return ok(store.savePlans(p.id, mockPlans(p.idea)));
+  });
+  app.get('/api/projects/:id/plans', (req) =>
+    ok(store.listPlans((req.params as { id: string }).id)));
+  app.post('/api/projects/:id/plans/:planId/select', (req) => {
+    const { id, planId } = req.params as { id: string; planId: string };
+    store.selectPlan(id, planId);
+    return ok(store.listPlans(id));
+  });
+
+  app.get('/api/projects/:id/outline/questions', (req) => {
+    const { id } = req.params as { id: string };
+    const plan = store.listPlans(id).find(p => p.selected);
+    if (!plan) return err('请先选定策划案');
+    return ok(mockOutlineQuestions(plan));
+  });
+  app.post('/api/projects/:id/outline', (req) => {
+    const { id } = req.params as { id: string };
+    const p = store.getProject(id);
+    const plan = store.listPlans(id).find(pl => pl.selected);
+    if (!p || !plan) return err('请先选定策划案');
+    const { answers } = req.body as { answers: { question: string; answer: string }[] };
+    const outline = { ...mockOutline(p.idea, plan, answers ?? []), projectId: id };
+    store.saveOutline(outline);
+    return ok(outline);
+  });
+  app.get('/api/projects/:id/outline', (req) => {
+    const o = store.getOutline((req.params as { id: string }).id);
+    return o ? ok(o) : err('大纲未生成');
+  });
+
+  app.post('/api/projects/:id/script', (req) => {
+    const { id } = req.params as { id: string };
+    const p = store.getProject(id);
+    const outline = store.getOutline(id);
+    if (!p || !outline) return err('请先生成大纲');
+    // Mock：剧本直接物化为剧情树；角色资产一并创建，供 @引用链路验证
+    const nodes = mockStoryNodes(id, p.idea, '主角');
+    store.replaceNodes(id, nodes);
+    const script = {
+      projectId: id,
+      raw: nodes.map(n =>
+        `【${n.sceneNo}】${n.title}\n场景：${n.sceneDesc}\n` +
+        n.dialogues.map(d => `对白：${d.text}`).join('\n') +
+        (n.options.length ? '\n选项：' + n.options.map(o => o.text).join(' / ') : '') +
+        (n.isEnding ? '\n（结局）' : ''),
+      ).join('\n\n'),
+    };
+    store.saveScript(script);
+    // 默认角色资产
+    if (!store.listAssets(id).some(a => a.name === '主角')) {
+      const asset: Asset = {
+        id: nanoid(10), projectId: id, type: 'character', name: '主角',
+        description: '三十岁上下，深色风衣，眼神锐利，左眉有一道旧疤',
+        finalImages: [], primaryImageId: null, extraNotes: '',
+      };
+      store.upsertAsset(asset);
+    }
+    return ok({ script, nodes });
+  });
+  app.get('/api/projects/:id/script', (req) => {
+    const s = store.getScript((req.params as { id: string }).id);
+    return s ? ok(s) : err('剧本未生成');
+  });
+
+  // ---------- 剧情树 ----------
+  app.get('/api/projects/:id/nodes', (req) =>
+    ok(store.listNodes((req.params as { id: string }).id)));
+
+  app.put('/api/projects/:id/nodes/:nodeId', (req) => {
+    const { nodeId } = req.params as { nodeId: string };
+    const cur = store.getNode(nodeId);
+    if (!cur) return err('节点不存在');
+    const patch = req.body as Partial<StoryNode>;
+    const next: StoryNode = { ...cur, ...patch, id: cur.id, projectId: cur.projectId };
+    // 校验整树（改动后仍然合法才落盘）
+    const all = store.listNodes(cur.projectId).map(n => n.id === nodeId ? next : n);
+    const cycle = validateTree(all).find(i => i.level === 'error' && i.message.includes('循环'));
+    if (cycle) return err(cycle.message);
+    store.upsertNode(next);
+    return ok(next);
+  });
+
+  app.post('/api/projects/:id/nodes', (req) => {
+    const { id } = req.params as { id: string };
+    const body = req.body as Partial<StoryNode>;
+    const node: StoryNode = {
+      id: nanoid(10), projectId: id,
+      sceneNo: body.sceneNo ?? `N${Date.now() % 1000}`,
+      title: body.title ?? '新节点',
+      sceneDesc: body.sceneDesc ?? '', dialogues: body.dialogues ?? [],
+      options: body.options ?? [], isStart: false, isEnding: body.isEnding ?? false,
+      position: body.position ?? { x: 0, y: 0 },
+      status: 'draft', shotScript: null, storyboardUrl: null, videoUrl: null,
+    };
+    store.upsertNode(node);
+    return ok(node);
+  });
+
+  app.delete('/api/projects/:id/nodes/:nodeId', (req) => {
+    const { nodeId } = req.params as { nodeId: string };
+    store.deleteNode(nodeId);
+    return ok(true);
+  });
+
+  app.get('/api/projects/:id/nodes/validate', (req) =>
+    ok(validateTree(store.listNodes((req.params as { id: string }).id))));
+
+  // ---------- 资产 ----------
+  app.get('/api/projects/:id/assets', (req) =>
+    ok(store.listAssets((req.params as { id: string }).id)));
+  app.post('/api/projects/:id/assets', (req) => {
+    const { id } = req.params as { id: string };
+    const body = req.body as Partial<Asset>;
+    if (!body.name || !body.type) return err('name 和 type 必填');
+    const asset: Asset = {
+      id: nanoid(10), projectId: id, type: body.type, name: body.name,
+      description: body.description ?? '', finalImages: [], primaryImageId: null,
+      extraNotes: body.extraNotes ?? '',
+    };
+    store.upsertAsset(asset);
+    return ok(asset);
+  });
+  app.put('/api/projects/:id/assets/:assetId', (req) => {
+    const { assetId } = req.params as { assetId: string };
+    const cur = store.getAsset(assetId);
+    if (!cur) return err('资产不存在');
+    const next = { ...cur, ...(req.body as Partial<Asset>), id: cur.id };
+    store.upsertAsset(next);
+    return ok(next);
+  });
+  app.delete('/api/projects/:id/assets/:assetId', (req) => {
+    store.deleteAsset((req.params as { assetId: string }).assetId);
+    return ok(true);
+  });
+  // 资产定稿图生成（走统一任务队列）
+  app.post('/api/projects/:id/assets/:assetId/generate-image', (req) => {
+    const { id, assetId } = req.params as { id: string; assetId: string };
+    const asset = store.getAsset(assetId);
+    if (!asset) return err('资产不存在');
+    const { prompt } = (req.body ?? {}) as { prompt?: string };
+    const task = submitTask({
+      projectId: id, kind: 'image', executor: 'mock-image',
+      assetId, label: `资产「${asset.name}」定稿图`,
+      input: { prompt: prompt ?? asset.description, refImages: [], params: { aspect: '1:1' } },
+    });
+    return 'error' in task ? err(String(task.error)) : ok(task);
+  });
+
+  // ---------- 生成流水线：分镜脚本 → 示意图 → 视频 ----------
+  app.post('/api/projects/:id/nodes/:nodeId/generate/:stage', (req) => {
+    const { id, nodeId, stage } = req.params as { id: string; nodeId: string; stage: string };
+    const node = store.getNode(nodeId);
+    if (!node) return err('节点不存在');
+    const task = submitStageTask(id, node, stage);
+    if ('error' in task) return err(String(task.error));
+    return ok(task);
+  });
+
+  // 批量：对全树跑某一阶段（按钮状态机：script → image → video）
+  app.post('/api/projects/:id/generate/:stage', (req) => {
+    const { id, stage } = req.params as { id: string; stage: string };
+    const nodes = store.listNodes(id);
+    if (nodes.length === 0) return err('剧情树为空');
+    const results = nodes.map(n => submitStageTask(id, n, stage));
+    const tasks = results.filter(t => !('error' in t));
+    return ok(tasks);
+  });
+
+  // ---------- 任务队列面板 ----------
+  app.get('/api/projects/:id/tasks', (req) =>
+    ok(store.listTasks((req.params as { id: string }).id)));
+
+  app.post('/api/tasks/:taskId/retry', (req) => {
+    const cur = store.getTask((req.params as { taskId: string }).taskId);
+    if (!cur) return err('任务不存在');
+    if (cur.status !== 'failed') return err('只有失败任务可以重试');
+    const task = submitTask({
+      projectId: cur.projectId, kind: cur.kind, executor: cur.executor,
+      nodeId: cur.nodeId, assetId: cur.assetId, label: cur.label,
+      input: cur.input,
+    });
+    return 'error' in task ? err(String(task.error)) : ok(task);
+  });
+
+  app.post('/api/tasks/:taskId/cancel', (req) => {
+    const cur = store.getTask((req.params as { taskId: string }).taskId);
+    if (!cur) return err('任务不存在');
+    if (cur.status !== 'queued') return err('仅排队中的任务可取消');
+    return ok(store.updateTask(cur.id, { status: 'cancelled', finishedAt: Date.now() }));
+  });
+
+  // ---------- 播放器 ----------
+  app.get('/api/projects/:id/play', (req) => {
+    const { id } = req.params as { id: string };
+    const nodes = store.listNodes(id);
+    const start = nodes.find(n => n.isStart);
+    if (!start) return err('缺少开始节点');
+    return ok({ nodes: nodes.filter(n => n.videoUrl || n.storyboardUrl), entryNodeId: start.id });
+  });
+
+  // 启动时恢复排队中的任务（进程重启不丢队列）
+  void pump();
+}
+
+function submitStageTask(projectId: string, node: StoryNode, stage: string) {
+  const base = { projectId, nodeId: node.id };
+  switch (stage) {
+    case 'script':
+      return submitTask({
+        ...base, kind: 'text', executor: 'mock-shot-script',
+        label: `节点${node.sceneNo} 分镜脚本`,
+        input: {
+          prompt: node.sceneDesc, refImages: [],
+          params: { sceneDesc: node.sceneDesc, dialogues: node.dialogues },
+        },
+      });
+    case 'image': {
+      const prompt = node.shotScript?.[0]
+        ? `${node.shotScript[0].framing}，${node.shotScript[0].movement}：${node.shotScript[0].desc}`
+        : node.sceneDesc;
+      return submitTask({
+        ...base, kind: 'image', executor: 'mock-image',
+        label: `节点${node.sceneNo} 示意图`,
+        input: { prompt, refImages: [], params: { aspect: '16:9' } },
+      });
+    }
+    case 'video': {
+      const durationSec = node.shotScript?.reduce((s, sh) => s + sh.durationSec, 0) ?? 5;
+      const prompt = node.shotScript
+        ? node.shotScript.map(s => s.desc).join('；')
+        : node.sceneDesc;
+      return submitTask({
+        ...base, kind: 'video', executor: 'mock-video',
+        label: `节点${node.sceneNo} 视频`,
+        input: { prompt, refImages: [], params: { durationSec } },
+      });
+    }
+    default:
+      return { error: `未知阶段: ${stage}（支持 script/image/video）` };
+  }
+}
