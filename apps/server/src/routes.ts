@@ -6,9 +6,11 @@ import { nanoid, store } from './store.js';
 import { validateTree } from './graph.js';
 import { submitTask, pump } from './queue.js';
 import { mockPlans, mockOutline, mockOutlineQuestions, mockStoryNodes } from './mock-story.js';
+import { llmPlans, llmOutlineQuestions, llmOutline, llmStoryNodes } from './story-llm.js';
+import { USE_MOCK_LLM, generateText } from './llm.js';
 import { machineReview } from './review.js';
 import { mockNpcReply } from './mock-npc.js';
-import type { StoryNode, Asset, VariableDecl, Release, PlayState, SaveData, Timeline } from '@interactive-studio/shared';
+import type { StoryNode, Asset, VariableDecl, Release, PlayState, SaveData, Timeline, Plan } from '@interactive-studio/shared';
 
 const ok = <T>(data: T) => ({ ok: true as const, data });
 const err = (error: string) => ({ ok: false as const, error });
@@ -35,11 +37,18 @@ export function registerRoutes(app: FastifyInstance): void {
     return p ? ok(p) : err('项目不存在');
   });
 
-  // ---------- 剧本流水线（Mock LLM） ----------
-  app.post('/api/projects/:id/plans', (req) => {
+  // ---------- 剧本流水线（LLM 优先，未配置自动回退 Mock） ----------
+  app.post('/api/projects/:id/plans', async (req) => {
     const p = store.getProject((req.params as { id: string }).id);
     if (!p) return err('项目不存在');
-    return ok(store.savePlans(p.id, mockPlans(p.idea)));
+    let plans: Omit<Plan, 'id' | 'projectId'>[];
+    if (USE_MOCK_LLM) {
+      plans = mockPlans(p.idea);
+    } else {
+      try { plans = await llmPlans(p.idea); }
+      catch (e) { console.warn('[llm] plans 失败，回退 mock:', (e as Error).message); plans = mockPlans(p.idea); }
+    }
+    return ok(store.savePlans(p.id, plans));
   });
   app.get('/api/projects/:id/plans', (req) =>
     ok(store.listPlans((req.params as { id: string }).id)));
@@ -49,19 +58,29 @@ export function registerRoutes(app: FastifyInstance): void {
     return ok(store.listPlans(id));
   });
 
-  app.get('/api/projects/:id/outline/questions', (req) => {
+  app.get('/api/projects/:id/outline/questions', async (req) => {
     const { id } = req.params as { id: string };
+    const p = store.getProject(id);
     const plan = store.listPlans(id).find(p => p.selected);
-    if (!plan) return err('请先选定策划案');
-    return ok(mockOutlineQuestions(plan));
+    if (!p || !plan) return err('请先选定策划案');
+    if (USE_MOCK_LLM) return ok(mockOutlineQuestions(plan));
+    try { return ok(await llmOutlineQuestions(plan)); }
+    catch (e) { console.warn('[llm] outlineQuestions 失败，回退 mock:', (e as Error).message); return ok(mockOutlineQuestions(plan)); }
   });
-  app.post('/api/projects/:id/outline', (req) => {
+  app.post('/api/projects/:id/outline', async (req) => {
     const { id } = req.params as { id: string };
     const p = store.getProject(id);
     const plan = store.listPlans(id).find(pl => pl.selected);
     if (!p || !plan) return err('请先选定策划案');
     const { answers } = req.body as { answers: { question: string; answer: string }[] };
-    const outline = { ...mockOutline(p.idea, plan, answers ?? []), projectId: id };
+    let outlineBase;
+    if (USE_MOCK_LLM) {
+      outlineBase = mockOutline(p.idea, plan, answers ?? []);
+    } else {
+      try { outlineBase = await llmOutline(p.idea, plan, answers ?? []); }
+      catch (e) { console.warn('[llm] outline 失败，回退 mock:', (e as Error).message); outlineBase = mockOutline(p.idea, plan, answers ?? []); }
+    }
+    const outline = { ...outlineBase, projectId: id };
     store.saveOutline(outline);
     return ok(outline);
   });
@@ -70,14 +89,31 @@ export function registerRoutes(app: FastifyInstance): void {
     return o ? ok(o) : err('大纲未生成');
   });
 
-  app.post('/api/projects/:id/script', (req) => {
+  app.post('/api/projects/:id/script', async (req) => {
     const { id } = req.params as { id: string };
     const p = store.getProject(id);
     const outline = store.getOutline(id);
     if (!p || !outline) return err('请先生成大纲');
-    // Mock：剧本直接物化为剧情树；角色资产一并创建，供 @引用链路验证
-    const nodes = mockStoryNodes(id, p.idea, '主角');
+    let nodes: StoryNode[];
+    let variables: { name: string; type: 'number' | 'boolean' | 'string'; initial: number | boolean | string; label: string }[] | undefined;
+    if (USE_MOCK_LLM) {
+      nodes = mockStoryNodes(id, p.idea, '主角');
+    } else {
+      try {
+        const chars = store.listAssets(id).filter(a => a.type === 'character').map(a => ({ id: a.id, name: a.name }));
+        const r = await llmStoryNodes(id, outline, chars);
+        nodes = r.nodes; variables = r.variables;
+      } catch (e) {
+        console.warn('[llm] storyNodes 失败，回退 mock:', (e as Error).message);
+        nodes = mockStoryNodes(id, p.idea, '主角');
+      }
+    }
+    // 服务端兜底：无论 LLM 还是 Mock，入库前必须过 DAG 校验
+    const issues = validateTree(nodes, variables ?? p.variables);
+    const errors = issues.filter(i => i.level === 'error');
+    if (errors.length) return err(`剧本校验失败：${errors.map(e => e.message).join('；')}`);
     store.replaceNodes(id, nodes);
+    if (variables?.length) store.updateProject(id, { variables });
     const script = {
       projectId: id,
       raw: nodes.map(n =>
@@ -353,7 +389,7 @@ export function registerRoutes(app: FastifyInstance): void {
   });
 
   // ---------- 自由对话（M6，Mock LLM NPC） ----------
-  app.post('/api/dialog/:nodeId/chat', (req) => {
+  app.post('/api/dialog/:nodeId/chat', async (req) => {
     const { nodeId } = req.params as { nodeId: string };
     const { message, history, npcAssetId, systemPrompt } = req.body as {
       message: string;
@@ -364,8 +400,24 @@ export function registerRoutes(app: FastifyInstance): void {
     const node = store.getNode(nodeId);
     const npc = store.getAsset(npcAssetId);
     if (!node || !npc) return err('节点或 NPC 资产不存在');
-    // Mock NPC：真实环境走 LLM（systemPrompt + 剧本上下文 + history）；Mock 用规则回应
-    const reply = mockNpcReply(message, npc.name, npc.description, systemPrompt, history.length);
+    let reply: string;
+    if (USE_MOCK_LLM) {
+      reply = mockNpcReply(message, npc.name, npc.description, systemPrompt, history.length);
+    } else {
+      // 真实 LLM：人设 + 场景上下文 + 对话历史（方案 §6.3）
+      const sceneCtx = `当前场景：${node.title}。${node.sceneDesc}`;
+      const sys = `${systemPrompt}\n\n你是 ${npc.name}：${npc.description}\n${sceneCtx}\n以角色身份回应，不要跳出角色，不要暴露你是 AI。`;
+      try {
+        reply = await generateText({
+          system: sys,
+          history: history.map(h => ({ role: h.role as 'user' | 'assistant', content: h.content })),
+          user: message,
+        });
+      } catch (e) {
+        console.warn('[llm] npc chat 失败，回退 mock:', (e as Error).message);
+        reply = mockNpcReply(message, npc.name, npc.description, systemPrompt, history.length);
+      }
+    }
     return ok({ reply, turn: history.length + 1 });
   });
 

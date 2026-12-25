@@ -108,4 +108,17 @@ for (const e of [mockShotScriptExecutor, mockImageExecutor, mockVideoExecutor]) 
 export function getExecutor(name: string): Executor | undefined {
   return registry.get(name);
 }
+
+/** 按 kind 找可用的真实 executor（配置了 key 才注册）；找不到返回 undefined */
+export function getRealExecutorByKind(kind: string): Executor | undefined {
+  for (const e of registry.values()) {
+    if (e.kind === kind && !e.name.startsWith('mock-')) return e;
+  }
+  return undefined;
+}
+
+/** 注册真实 executor（覆盖同 kind 的默认选择） */
+export function registerExecutor(e: Executor) {
+  registry.set(e.name, e);
+}
 export { placeholderImage };
