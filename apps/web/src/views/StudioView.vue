@@ -10,7 +10,9 @@
           树校验 {{ issues.length }} 项
         </span>
         <span v-else-if="store.nodes.length" class="tag ok">树校验通过</span>
+        <span v-if="store.project.status === 'published'" class="tag ok">已发布</span>
         <button class="ghost" @click="addNode">+ 节点</button>
+        <button class="ghost" @click="publish" :disabled="!store.nodes.length">发布</button>
         <button class="ghost" @click="goPlay" :disabled="!playable">试玩 ▶</button>
       </div>
     </header>
@@ -110,6 +112,15 @@ async function addNode() {
 function onDeleted() {
   selected.value = null;
   void reload();
+}
+async function publish() {
+  try {
+    const r = await api.post<{ version: number }>(`/projects/${projectId}/publish`);
+    alert(`已发布 v${r.version}（快照不可变，继续编辑不影响线上版本）`);
+    await reload();
+  } catch (e) {
+    alert((e as Error).message);
+  }
 }
 function goPlay() { router.push(`/play/${projectId}`); }
 </script>

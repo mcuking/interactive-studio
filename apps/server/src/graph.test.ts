@@ -9,6 +9,7 @@ function node(id: string, targets: string[], extra: Partial<StoryNode> = {}): St
     options: targets.map((t, i) => ({ id: `${id}-o${i}`, text: `to ${t}`, targetNodeId: t })),
     isStart: false, isEnding: false, position: { x: 0, y: 0 },
     status: 'draft', shotScript: null, storyboardUrl: null, videoUrl: null,
+    interactions: [],
     ...extra,
   };
 }

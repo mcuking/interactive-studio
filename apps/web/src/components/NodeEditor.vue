@@ -15,14 +15,41 @@
 
     <label class="muted">分支选项</label>
     <div v-for="(o, i) in draft.options" :key="o.id" class="opt">
-      <input v-model="o.text" placeholder="选项文案" />
-      <select v-model="o.targetNodeId">
-        <option :value="null">（顺序往下）</option>
-        <option v-for="n in otherNodes" :key="n.id" :value="n.id">{{ n.sceneNo }} {{ n.title }}</option>
-      </select>
-      <button class="ghost" @click="draft.options.splice(i, 1)">删</button>
+      <div class="opt-line">
+        <input v-model="o.text" placeholder="选项文案" />
+        <select v-model="o.targetNodeId">
+          <option :value="null">（顺序往下）</option>
+          <option v-for="n in otherNodes" :key="n.id" :value="n.id">{{ n.sceneNo }} {{ n.title }}</option>
+        </select>
+        <button class="ghost" @click="draft.options.splice(i, 1)">删</button>
+      </div>
+      <div class="opt-line sub">
+        <input v-model="o.condition" placeholder="条件表达式（可选，如 courage >= 3）" class="mono" />
+        <input v-model="effectsText[i]" placeholder="效果（可选，如 courage+1; truth_found=true）" class="mono" @blur="parseEffects(i)" />
+      </div>
     </div>
     <button class="ghost" @click="addOption">+ 加选项</button>
+
+    <label class="muted">互动组件</label>
+    <div v-for="(it, i) in draft.interactions" :key="i" class="interaction">
+      <div class="opt-line">
+        <span class="tag warn">QTE 限时点击</span>
+        <button class="ghost" @click="draft.interactions.splice(i, 1)">删</button>
+      </div>
+      <template v-if="it.kind === 'qte'">
+        <input v-model="it.prompt" placeholder="提示文案，如：快速点击闪避！" />
+        <div class="opt-line sub">
+          <input v-model.number="it.durationMs" type="number" placeholder="时限(ms)" />
+          <select v-model="it.onSuccess">
+            <option v-for="n in otherNodes" :key="n.id" :value="n.id">成功→{{ n.sceneNo }}</option>
+          </select>
+          <select v-model="it.onFail">
+            <option v-for="n in otherNodes" :key="n.id" :value="n.id">失败→{{ n.sceneNo }}</option>
+          </select>
+        </div>
+      </template>
+    </div>
+    <button class="ghost" @click="addQte" :disabled="otherNodes.length < 2">+ 加 QTE</button>
 
     <div class="row">
       <label class="chk"><input type="checkbox" v-model="draft.isEnding" /> 结局节点</label>
@@ -44,26 +71,60 @@
       <button class="ghost" :disabled="!node.storyboardUrl" @click="gen('video')">生成视频</button>
       <button class="danger" @click="remove">删除节点</button>
     </div>
-    <p v-if="error" class="err-text">{{ error }}</p>
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, watch, computed } from 'vue';
 import { api } from '../api';
-import type { StoryNode, GenerationTask } from '@interactive-studio/shared';
+import type { StoryNode, GenerationTask, Effect } from '@interactive-studio/shared';
 import { nanoid } from '../utils';
 
 const props = defineProps<{ node: StoryNode | null; allNodes: StoryNode[] }>();
 const emit = defineEmits<{ (e: 'changed'): void; (e: 'deleted'): void }>();
 
 const draft = ref<StoryNode | null>(null);
+const effectsText = ref<string[]>([]);
 const error = ref('');
 
 watch(() => props.node, n => {
   draft.value = n ? JSON.parse(JSON.stringify(n)) : null;
+  effectsText.value = (n?.options ?? []).map(o => effectsToText(o.effects ?? []));
   error.value = '';
 }, { immediate: true });
+
+function effectsToText(effects: Effect[]): string {
+  return effects.map(e => e.op === 'set' ? `${e.variable}=${JSON.stringify(e.value)}` : `${e.variable}+${e.delta}`).join('; ');
+}
+function parseEffects(i: number) {
+  if (!draft.value) return;
+  const text = effectsText.value[i]?.trim();
+  if (!text) { draft.value.options[i].effects = undefined; return; }
+  const effects: Effect[] = [];
+  for (const part of text.split(';')) {
+    const p = part.trim();
+    if (!p) continue;
+    const add = p.match(/^([\w一-龥]+)\+(-?\d+(?:\.\d+)?)$/);
+    const set = p.match(/^([\w一-龥]+)=(.+)$/);
+    if (add) effects.push({ op: 'add', variable: add[1], delta: parseFloat(add[2]) });
+    else if (set) {
+      let v: string | number | boolean = set[2].trim();
+      if (v === 'true' || v === 'false') v = v === 'true';
+      else if (!Number.isNaN(Number(v))) v = Number(v);
+      else v = v.replace(/^["']|["']$/g, '');
+      effects.push({ op: 'set', variable: set[1], value: v });
+    }
+  }
+  draft.value.options[i].effects = effects.length ? effects : undefined;
+}
+
+function addQte() {
+  if (!draft.value || otherNodes.value.length < 2) return;
+  draft.value.interactions.push({
+    kind: 'qte', durationMs: 3000, prompt: '快速反应！',
+    onSuccess: otherNodes.value[0].id, onFail: otherNodes.value[1].id,
+  });
+}
 
 const otherNodes = computed(() => props.allNodes.filter(n => n.id !== props.node?.id));
 
@@ -82,6 +143,7 @@ async function save() {
       options: draft.value.options,
       isEnding: draft.value.isEnding,
       position: draft.value.position,
+      interactions: draft.value.interactions,
     });
     emit('changed');
   } catch (e) {
@@ -105,9 +167,13 @@ async function remove() {
 <style scoped>
 .node-editor { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; }
 label.muted { margin-top: 6px; }
-.dlg, .opt { display: flex; gap: 6px; }
+.dlg, .opt { display: flex; gap: 6px; flex-direction: column; }
+.opt-line { display: flex; gap: 6px; }
+.opt-line.sub input { font-size: 12px; }
+.opt-line select { width: 140px; flex-shrink: 0; }
+.mono { font-family: monospace; }
+.interaction { border: 1px dashed var(--warn); border-radius: 8px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
 .dlg button, .opt button { flex-shrink: 0; }
-.opt select { width: 140px; flex-shrink: 0; }
 .row { display: flex; align-items: center; gap: 10px; }
 .chk { display: flex; align-items: center; gap: 6px; font-size: 13px; }
 .chk input { width: auto; }

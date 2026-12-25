@@ -6,7 +6,7 @@ import { nanoid, store } from './store.js';
 import { validateTree } from './graph.js';
 import { submitTask, pump } from './queue.js';
 import { mockPlans, mockOutline, mockOutlineQuestions, mockStoryNodes } from './mock-story.js';
-import type { StoryNode, Asset } from '@interactive-studio/shared';
+import type { StoryNode, Asset, VariableDecl, Release, PlayState, SaveData } from '@interactive-studio/shared';
 
 const ok = <T>(data: T) => ({ ok: true as const, data });
 const err = (error: string) => ({ ok: false as const, error });
@@ -20,6 +20,10 @@ export function registerRoutes(app: FastifyInstance): void {
       title, idea,
       aspect: aspect === '9:16' ? '9:16' : '16:9',
       style: style || '写实电影感',
+      variables: [
+        { name: 'courage', type: 'number', initial: 0, label: '勇气' },
+        { name: 'truth_found', type: 'boolean', initial: false, label: '发现真相' },
+      ],
       status: 'draft',
     }));
   });
@@ -109,9 +113,13 @@ export function registerRoutes(app: FastifyInstance): void {
     const patch = req.body as Partial<StoryNode>;
     const next: StoryNode = { ...cur, ...patch, id: cur.id, projectId: cur.projectId };
     // 校验整树（改动后仍然合法才落盘）
+    const project = store.getProject(cur.projectId);
     const all = store.listNodes(cur.projectId).map(n => n.id === nodeId ? next : n);
-    const cycle = validateTree(all).find(i => i.level === 'error' && i.message.includes('循环'));
+    const issues = validateTree(all, project?.variables ?? []);
+    const cycle = issues.find(i => i.level === 'error' && i.message.includes('循环'));
     if (cycle) return err(cycle.message);
+    const qteErr = issues.find(i => i.level === 'error' && i.message.includes('QTE'));
+    if (qteErr) return err(qteErr.message);
     store.upsertNode(next);
     return ok(next);
   });
@@ -127,6 +135,7 @@ export function registerRoutes(app: FastifyInstance): void {
       options: body.options ?? [], isStart: false, isEnding: body.isEnding ?? false,
       position: body.position ?? { x: 0, y: 0 },
       status: 'draft', shotScript: null, storyboardUrl: null, videoUrl: null,
+      interactions: body.interactions ?? [],
     };
     store.upsertNode(node);
     return ok(node);
@@ -138,8 +147,11 @@ export function registerRoutes(app: FastifyInstance): void {
     return ok(true);
   });
 
-  app.get('/api/projects/:id/nodes/validate', (req) =>
-    ok(validateTree(store.listNodes((req.params as { id: string }).id))));
+  app.get('/api/projects/:id/nodes/validate', (req) => {
+    const { id } = req.params as { id: string };
+    const project = store.getProject(id);
+    return ok(validateTree(store.listNodes(id), project?.variables ?? []));
+  });
 
   // ---------- 资产 ----------
   app.get('/api/projects/:id/assets', (req) =>
@@ -232,6 +244,62 @@ export function registerRoutes(app: FastifyInstance): void {
     const start = nodes.find(n => n.isStart);
     if (!start) return err('缺少开始节点');
     return ok({ nodes: nodes.filter(n => n.videoUrl || n.storyboardUrl), entryNodeId: start.id });
+  });
+
+  // ---------- 发布快照（§10.1） ----------
+  app.post('/api/projects/:id/publish', (req) => {
+    const { id } = req.params as { id: string };
+    const project = store.getProject(id);
+    if (!project) return err('项目不存在');
+    const nodes = store.listNodes(id);
+    const start = nodes.find(n => n.isStart);
+    if (!start) return err('缺少开始节点，无法发布');
+    // 发布前置：校验全部通过（不允许 error）
+    const errors = validateTree(nodes, project.variables).filter(i => i.level === 'error');
+    if (errors.length) return err(`发布被阻止：${errors.map(e => e.message).join('；')}`);
+    const { synopsis, coverUrl } = (req.body ?? {}) as { synopsis?: string; coverUrl?: string };
+    const release = store.createRelease(id, {
+      title: project.title,
+      synopsis: synopsis ?? project.idea,
+      coverUrl: coverUrl ?? nodes.find(n => n.storyboardUrl)?.storyboardUrl ?? null,
+      nodes, entryNodeId: start.id, variables: project.variables,
+    });
+    store.updateProject(id, { status: 'published' });
+    return ok(release);
+  });
+
+  app.get('/api/projects/:id/releases', (req) => {
+    const r = store.latestRelease((req.params as { id: string }).id);
+    return r ? ok(r) : err('尚未发布');
+  });
+
+  // 播放 Release（不可变快照）
+  app.get('/api/releases/:id/play', (req) => {
+    const r = store.getRelease((req.params as { id: string }).id);
+    return r ? ok({ release: r }) : err('Release 不存在');
+  });
+
+  // ---------- 存档（断点续播，§8.2） ----------
+  app.post('/api/releases/:id/saves', (req) => {
+    const { id } = req.params as { id: string };
+    const { playerKey, state } = req.body as { playerKey: string; state: PlayState };
+    if (!playerKey || !state) return err('playerKey 和 state 必填');
+    if (!store.getRelease(id)) return err('Release 不存在');
+    const save = store.upsertSave({ releaseId: id, playerKey, state });
+    return ok(save);
+  });
+  app.get('/api/releases/:id/saves/:playerKey', (req) => {
+    const { id, playerKey } = req.params as { id: string; playerKey: string };
+    const s = store.getSave(id, playerKey);
+    return s ? ok(s) : err('无存档');
+  });
+
+  // 项目变量管理
+  app.put('/api/projects/:id/variables', (req) => {
+    const { id } = req.params as { id: string };
+    const { variables } = req.body as { variables: VariableDecl[] };
+    const p = store.updateProject(id, { variables });
+    return p ? ok(p) : err('项目不存在');
   });
 
   // 启动时恢复排队中的任务（进程重启不丢队列）

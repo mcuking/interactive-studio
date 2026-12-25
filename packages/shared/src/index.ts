@@ -10,6 +10,7 @@ export interface Project {
   idea: string;                 // 一句话创意
   aspect: '16:9' | '9:16';
   style: string;                // 全局画风 token
+  variables: VariableDecl[];    // 游戏变量声明（M4）
   status: 'draft' | 'published';
   createdAt: number;
   updatedAt: number;
@@ -47,16 +48,37 @@ export interface Dialogue {
   emotion?: string;
 }
 
-export type Effect =
-  | { op: 'set'; variable: string; value: number | boolean | string }
-  | { op: 'add'; variable: string; delta: number };
+export type { Effect } from './expr.js';
+import type { Effect } from './expr.js';
+
+// ---------- 互动组件（§6.1）：叠加在节点上的可序列化组件，播放器运行时解释执行 ----------
+export interface QTEInteraction {
+  kind: 'qte';
+  durationMs: number;           // 限时
+  prompt: string;               // 提示文案（如「快速点击闪避！」）
+  onSuccess: string;            // 成功跳转节点 id
+  onFail: string;               // 失败跳转节点 id
+}
+export interface VarSetInteraction {
+  kind: 'var-set';
+  effects: Effect[];            // 进入节点时生效
+}
+export type Interaction = QTEInteraction | VarSetInteraction;
 
 export interface StoryOption {
   id: string;
   text: string;
   targetNodeId: string | null;  // null = 顺序往下
-  condition?: string;           // 条件表达式（M4，预留）
-  effects?: Effect[];
+  condition?: string;           // 条件表达式（如 "courage >= 3"），不满足的选项置灰
+  effects?: Effect[];           // 选中该选项时生效
+}
+
+// ---------- 项目变量声明（状态驱动分支的基础） ----------
+export interface VariableDecl {
+  name: string;
+  type: 'number' | 'boolean' | 'string';
+  initial: number | boolean | string;
+  label?: string;
 }
 
 export type NodeStatus = 'draft' | 'script_ready' | 'image_ready' | 'video_ready';
@@ -73,6 +95,7 @@ export interface StoryNode {
   isEnding: boolean;
   position: { x: number; y: number };
   status: NodeStatus;
+  interactions: Interaction[];  // 互动组件列表（M4）
   // 分镜产物
   shotScript: Shot[] | null;
   storyboardUrl: string | null; // 示意图
@@ -143,6 +166,20 @@ export interface ResolvedPrompt {
   referenceImages: string[];
 }
 
+// ---------- 发布快照（§10.1）：发布后不可变，播放器只读 Release ----------
+export interface Release {
+  id: string;
+  projectId: string;
+  version: number;
+  title: string;
+  synopsis: string;
+  coverUrl: string | null;
+  nodes: StoryNode[];
+  entryNodeId: string;
+  variables: VariableDecl[];
+  createdAt: number;
+}
+
 // ---------- 播放器 ----------
 export interface PlayState {
   nodeId: string;
@@ -150,7 +187,17 @@ export interface PlayState {
   variables: Record<string, number | boolean | string>;
 }
 
+export interface SaveData {
+  id: string;
+  releaseId: string;
+  playerKey: string;            // 匿名玩家标识（localStorage 生成）
+  state: PlayState;
+  updatedAt: number;
+}
+
 // ---------- API 协议 ----------
 export interface ApiOk<T> { ok: true; data: T }
 export interface ApiErr { ok: false; error: string }
 export type ApiResp<T> = ApiOk<T> | ApiErr;
+
+export * from './expr.js';

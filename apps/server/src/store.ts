@@ -6,7 +6,7 @@
 import Database from 'better-sqlite3';
 import { nanoid } from 'nanoid';
 import type {
-  Project, Plan, Outline, Script, StoryNode, Asset, GenerationTask,
+  Project, Plan, Outline, Script, StoryNode, Asset, GenerationTask, Release, SaveData,
 } from '@interactive-studio/shared';
 
 const db = new Database(process.env.DB_PATH || 'interactive-studio.db');
@@ -38,6 +38,16 @@ CREATE TABLE IF NOT EXISTS tasks (
 CREATE INDEX IF NOT EXISTS idx_nodes_project ON nodes(project_id);
 CREATE INDEX IF NOT EXISTS idx_assets_project ON assets(project_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id, status);
+CREATE TABLE IF NOT EXISTS releases (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, version INTEGER NOT NULL,
+  data TEXT NOT NULL, created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS saves (
+  id TEXT PRIMARY KEY, release_id TEXT NOT NULL, player_key TEXT NOT NULL,
+  data TEXT NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_releases_project ON releases(project_id);
+CREATE INDEX IF NOT EXISTS idx_saves ON saves(release_id, player_key);
 `);
 
 function get<T>(sql: string, ...args: unknown[]): T | null {
@@ -152,6 +162,39 @@ export const store = {
   nextQueuedTask(): GenerationTask | null {
     return get<GenerationTask>(
       "SELECT data FROM tasks WHERE status = 'queued' ORDER BY created_at ASC LIMIT 1");
+  },
+
+  // Release（不可变快照）
+  createRelease(projectId: string, data: Omit<Release, 'id' | 'projectId' | 'version' | 'createdAt'>): Release {
+    const latest = get<Release>(
+      'SELECT data FROM releases WHERE project_id = ? ORDER BY version DESC LIMIT 1', projectId);
+    const version = (latest?.version ?? 0) + 1;
+    const release: Release = {
+      ...data, id: nanoid(10), projectId, version, createdAt: Date.now(),
+    };
+    db.prepare('INSERT INTO releases (id, project_id, version, data, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(release.id, projectId, version, JSON.stringify(release), release.createdAt);
+    return release;
+  },
+  getRelease: (id: string) => get<Release>('SELECT data FROM releases WHERE id = ?', id),
+  latestRelease(projectId: string): Release | null {
+    return get<Release>('SELECT data FROM releases WHERE project_id = ? ORDER BY version DESC LIMIT 1', projectId);
+  },
+
+  // SaveData
+  upsertSave(save: Omit<SaveData, 'id' | 'updatedAt'>): SaveData {
+    const existing = get<SaveData>(
+      'SELECT data FROM saves WHERE release_id = ? AND player_key = ?', save.releaseId, save.playerKey);
+    const full: SaveData = existing
+      ? { ...existing, state: save.state, updatedAt: Date.now() }
+      : { ...save, id: nanoid(10), updatedAt: Date.now() };
+    db.prepare('INSERT OR REPLACE INTO saves (id, release_id, player_key, data, updated_at) VALUES (?, ?, ?, ?, ?)')
+      .run(full.id, full.releaseId, full.playerKey, JSON.stringify(full), full.updatedAt);
+    return full;
+  },
+  getSave(releaseId: string, playerKey: string): SaveData | null {
+    return get<SaveData>(
+      'SELECT data FROM saves WHERE release_id = ? AND player_key = ?', releaseId, playerKey);
   },
 };
 
