@@ -1,7 +1,9 @@
 /**
  * 剧情树图算法：环路检测 / 可达性 / 结局校验（§2.2 DAG 约束）
+ * + 互动组件校验（§6：QTE 跳转、条件表达式变量声明）
  */
-import type { StoryNode } from '@interactive-studio/shared';
+import type { StoryNode, VariableDecl } from '@interactive-studio/shared';
+import { evalExpr } from '@interactive-studio/shared';
 
 export interface TreeIssue {
   level: 'error' | 'warning';
@@ -56,8 +58,8 @@ export function detectCycle(nodes: StoryNode[]): string[] | null {
   return null;
 }
 
-/** 校验整棵树：单起点、无环、全可达、无悬空引用、有结局 */
-export function validateTree(nodes: StoryNode[]): TreeIssue[] {
+/** 校验整棵树：单起点、无环、全可达、无悬空引用、有结局、互动组件合法 */
+export function validateTree(nodes: StoryNode[], variables: VariableDecl[] = []): TreeIssue[] {
   const issues: TreeIssue[] = [];
   if (nodes.length === 0) return issues;
 
@@ -106,6 +108,34 @@ export function validateTree(nodes: StoryNode[]): TreeIssue[] {
   for (const n of nodes) {
     if (!n.isEnding && n.options.length === 0) {
       issues.push({ level: 'warning', nodeId: n.id, message: `节点 ${n.sceneNo} 非结局但没有选项/后继` });
+    }
+  }
+
+  // 互动组件校验
+  const varNames = new Set(variables.map(v => v.name));
+  for (const n of nodes) {
+    for (const it of n.interactions ?? []) {
+      if (it.kind === 'qte') {
+        for (const [label, target] of [['onSuccess', it.onSuccess], ['onFail', it.onFail]] as const) {
+          if (!byId.has(target)) {
+            issues.push({ level: 'error', nodeId: n.id, message: `节点 ${n.sceneNo} 的 QTE ${label} 指向不存在的节点` });
+          }
+        }
+        if (it.durationMs < 500 || it.durationMs > 30000) {
+          issues.push({ level: 'warning', nodeId: n.id, message: `节点 ${n.sceneNo} 的 QTE 时限 ${it.durationMs}ms 超出合理范围(0.5s~30s)` });
+        }
+      }
+    }
+    // 条件表达式引用的变量必须已声明
+    for (const opt of n.options) {
+      if (opt.condition) {
+        try {
+          evalExpr(opt.condition, Object.fromEntries(variables.map(v => [v.name, v.initial])));
+        } catch (e) {
+          issues.push({ level: 'error', nodeId: n.id, message: `节点 ${n.sceneNo} 选项「${opt.text}」条件表达式错误：${(e as Error).message}` });
+        }
+        void varNames;
+      }
     }
   }
   return issues;

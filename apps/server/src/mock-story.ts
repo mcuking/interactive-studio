@@ -44,9 +44,10 @@ export function mockOutlineQuestions(plan: Plan): string[] {
  */
 export function mockStoryNodes(projectId: string, idea: string, characterName: string): StoryNode[] {
   const dlg = (text: string): Dialogue[] => [{ characterAssetId: null, text }];
-  const node = (partial: Omit<StoryNode, 'id' | 'projectId' | 'status' | 'shotScript' | 'storyboardUrl' | 'videoUrl'>): StoryNode => ({
+  const node = (partial: Omit<StoryNode, 'id' | 'projectId' | 'status' | 'shotScript' | 'storyboardUrl' | 'videoUrl' | 'interactions'>): StoryNode => ({
     id: nanoid(10), projectId, status: 'draft',
     shotScript: null, storyboardUrl: null, videoUrl: null,
+    interactions: [],
     ...partial,
   });
 
@@ -90,6 +91,12 @@ export function mockStoryNodes(projectId: string, idea: string, characterName: s
   opening.options = [opt('追查下去', branchA.id), opt('就此收手', branchB.id)];
   branchA.options = [opt('揭开真相', ending1.id)];
   branchB.options = [opt('接受未知', ending2.id)];
+
+  // M4 示例：branchA 挂一个 QTE（手电快没电时限时点击）
+  branchA.interactions = [{
+    kind: 'qte', durationMs: 3000, prompt: '手电滑落！快捡起来！',
+    onSuccess: ending1.id, onFail: ending2.id,
+  }];
 
   return [opening, branchA, branchB, ending1, ending2];
 }
