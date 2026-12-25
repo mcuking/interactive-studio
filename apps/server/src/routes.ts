@@ -10,6 +10,7 @@ import { llmPlans, llmOutlineQuestions, llmOutline, llmStoryNodes } from './stor
 import { USE_MOCK_LLM, generateText } from './llm.js';
 import { machineReview } from './review.js';
 import { mockNpcReply } from './mock-npc.js';
+import { withStoryboardSnapshot } from './storyboard-snapshot.js';
 import type { StoryNode, Asset, VariableDecl, Release, PlayState, SaveData, Timeline, Plan } from '@interactive-studio/shared';
 
 const ok = <T>(data: T) => ({ ok: true as const, data });
@@ -452,10 +453,11 @@ function submitStageTask(projectId: string, node: StoryNode, stage: string) {
       const prompt = node.shotScript
         ? node.shotScript.map(s => s.desc).join('；')
         : node.sceneDesc;
+      const params = withStoryboardSnapshot({ durationSec }, node.storyboardUrl);
       return submitTask({
         ...base, kind: 'video', executor: 'mock-video',
         label: `节点${node.sceneNo} 视频`,
-        input: { prompt, refImages: [], params: { durationSec } },
+        input: { prompt, refImages: [], params },
       });
     }
     default:

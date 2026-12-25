@@ -6,6 +6,7 @@
 import { store } from './store.js';
 import { getExecutor, getRealExecutorByKind } from './executors.js';
 import { assemblePrompt } from './prompt-assembler.js';
+import { isRetryableError } from './retry-policy.js';
 import type { GenerationTask, StoryNode } from '@interactive-studio/shared';
 
 const MAX_RETRY = 3;
@@ -68,6 +69,13 @@ async function runTask(task: GenerationTask): Promise<void> {
     });
     writeBack(task, result);
   } catch (err) {
+    if (!isRetryableError(err)) {
+      // 真实付费任务可能已经提交；不自动新建/排重试，保留原任务与清洗后的失败原因。
+      store.updateTask(task.id, {
+        status: 'failed', error: String(err), finishedAt: Date.now(),
+      });
+      return;
+    }
     const retryCount = countRetries(task);
     if (retryCount < MAX_RETRY) {
       const delay = 1000 * 2 ** retryCount;
