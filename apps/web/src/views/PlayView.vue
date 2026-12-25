@@ -23,6 +23,26 @@
         </div>
       </div>
 
+      <!-- 自由对话覆盖层（M6） -->
+      <div v-else-if="dialog" class="dialog-overlay">
+        <div class="dialog-box">
+          <div class="dialog-head">
+            <b>{{ dialog.npcName }}</b>
+            <span class="muted">自由对话 · 第 {{ dialog.turn }} 轮</span>
+          </div>
+          <div class="dialog-history">
+            <div v-for="(m, i) in dialog.history" :key="i" :class="['msg', m.role]">
+              {{ m.content }}
+            </div>
+          </div>
+          <div class="dialog-input">
+            <input v-model="dialogInput" placeholder="输入你的话…" @keyup.enter="sendDialog" />
+            <button :disabled="dialogSending || !dialogInput.trim()" @click="sendDialog">发送</button>
+            <button class="ghost" @click="exitDialog">结束对话</button>
+          </div>
+        </div>
+      </div>
+
       <!-- 分支选项 -->
       <div v-else-if="showOptions" class="options">
         <button
@@ -64,12 +84,14 @@ import { nanoid } from '../utils';
 import {
   evalExpr, applyEffects,
   type StoryNode, type Project, type VariableDecl,
-  type StoryOption, type QTEInteraction, type PlayState,
+  type StoryOption, type QTEInteraction, type FreeDialogInteraction, type PlayState,
 } from '@interactive-studio/shared';
 
 const route = useRoute();
 const router = useRouter();
-const projectId = route.params.id as string;
+// /play/:id 按项目（草稿或最新快照）；/release/:id 直接按快照
+const projectId = ref(route.path.startsWith('/release/') ? '' : route.params.id as string);
+const directReleaseId = ref(route.path.startsWith('/release/') ? route.params.id as string : '');
 
 const nodes = ref<StoryNode[]>([]);
 const current = ref<StoryNode | null>(null);
@@ -84,6 +106,17 @@ const qte = ref<QTEInteraction | null>(null);
 const qteProgress = ref(100);
 const qteRemaining = ref(0);
 let qteTimer: ReturnType<typeof setInterval> | null = null;
+
+// 自由对话运行时状态（M6）
+interface DialogState {
+  cfg: FreeDialogInteraction;
+  npcName: string;
+  turn: number;
+  history: { role: 'user' | 'npc'; content: string }[];
+}
+const dialog = ref<DialogState | null>(null);
+const dialogInput = ref('');
+const dialogSending = ref(false);
 
 // 存档
 const playerKey = localStorage.getItem('istudio-player') ?? (() => {
@@ -104,32 +137,44 @@ function condMet(o: StoryOption): boolean {
 }
 
 onMounted(async () => {
-  const [proj, releaseResp] = await Promise.all([
-    api.get<Project>(`/projects/${projectId}`),
-    api.get<{ id: string }>(`/projects/${projectId}/releases`).catch(() => null),
-  ]);
-  aspect.value = proj.aspect;
-  declaredVars.value = proj.variables ?? [];
-  resetVars();
-
-  // 有发布快照则玩快照（不可变），否则玩草稿
-  if (releaseResp) {
-    releaseId.value = releaseResp.id;
-    const { release } = await api.get<{ release: { nodes: StoryNode[]; entryNodeId: string; variables: VariableDecl[] } }>(
-      `/releases/${releaseResp.id}/play`);
+  if (directReleaseId.value) {
+    // 直接播放指定快照
+    const { release } = await api.get<{ release: { id: string; nodes: StoryNode[]; entryNodeId: string; variables: VariableDecl[]; projectId: string } }>(
+      `/releases/${directReleaseId.value}/play`);
     nodes.value = release.nodes;
     declaredVars.value = release.variables;
+    releaseId.value = release.id;
+    projectId.value = release.projectId;
     resetVars();
-    // 检查存档
-    try {
-      await api.get(`/releases/${releaseResp.id}/saves/${playerKey}`);
-      hasSave.value = true;
-    } catch { /* 无存档 */ }
     enter(release.entryNodeId);
+    void api.post(`/releases/${release.id}/stats`, { play: true });
   } else {
-    const play = await api.get<{ nodes: StoryNode[]; entryNodeId: string }>(`/projects/${projectId}/play`);
-    nodes.value = play.nodes;
-    enter(play.entryNodeId);
+    const [proj, releaseResp] = await Promise.all([
+      api.get<Project>(`/projects/${projectId.value}`),
+      api.get<{ id: string }>(`/projects/${projectId.value}/releases`).catch(() => null),
+    ]);
+    aspect.value = proj.aspect;
+    declaredVars.value = proj.variables ?? [];
+    resetVars();
+
+    if (releaseResp) {
+      releaseId.value = releaseResp.id;
+      const { release } = await api.get<{ release: { nodes: StoryNode[]; entryNodeId: string; variables: VariableDecl[] } }>(
+        `/releases/${releaseResp.id}/play`);
+      nodes.value = release.nodes;
+      declaredVars.value = release.variables;
+      resetVars();
+      try {
+        await api.get(`/releases/${releaseResp.id}/saves/${playerKey}`);
+        hasSave.value = true;
+      } catch { /* 无存档 */ }
+      enter(release.entryNodeId);
+      void api.post(`/releases/${releaseResp.id}/stats`, { play: true });
+    } else {
+      const play = await api.get<{ nodes: StoryNode[]; entryNodeId: string }>(`/projects/${projectId.value}/play`);
+      nodes.value = play.nodes;
+      enter(play.entryNodeId);
+    }
   }
 
   // 每 15s 自动存档（§8.2）
@@ -159,12 +204,18 @@ function enter(nodeId: string, choiceText?: string) {
   void persistSave();
 }
 
-/** "继续"：触发 QTE 或展开选项 */
+/** "继续"：触发 QTE / 自由对话 / 展开选项 */
 function advance() {
   if (!current.value) return;
-  const qteIt = (current.value.interactions ?? []).find(i => i.kind === 'qte') as QTEInteraction | undefined;
+  const its = current.value.interactions ?? [];
+  const qteIt = its.find(i => i.kind === 'qte') as QTEInteraction | undefined;
   if (qteIt && !qte.value && !qteResolved.has(current.value.id)) {
     startQte(qteIt);
+    return;
+  }
+  const dlgIt = its.find(i => i.kind === 'free-dialog') as FreeDialogInteraction | undefined;
+  if (dlgIt && !dialog.value && !dialogResolved.has(current.value.id)) {
+    startDialog(dlgIt);
     return;
   }
   if (current.value.isEnding || current.value.options.length > 0) showOptions.value = true;
@@ -172,6 +223,55 @@ function advance() {
 
 // QTE 已结算的节点（同一节点不重复触发）
 const qteResolved = new Set<string>();
+const dialogResolved = new Set<string>();
+
+// ---------- 自由对话 ----------
+async function startDialog(cfg: FreeDialogInteraction) {
+  if (!current.value) return;
+  // NPC 名字从资产读（节点里只存 id）
+  let npcName = 'NPC';
+  try {
+    const assets = await api.get<{ id: string; name: string }[]>(`/projects/${projectId.value}/assets`);
+    npcName = assets.find(a => a.id === cfg.npcAssetId)?.name ?? 'NPC';
+  } catch { /* 忽略 */ }
+  dialog.value = {
+    cfg, npcName, turn: 0,
+    history: [{ role: 'npc', content: cfg.greeting }],
+  };
+}
+
+async function sendDialog() {
+  if (!dialog.value || !current.value || !dialogInput.value.trim()) return;
+  dialogSending.value = true;
+  const msg = dialogInput.value.trim();
+  dialog.value.history.push({ role: 'user', content: msg });
+  dialogInput.value = '';
+  try {
+    const r = await api.post<{ reply: string; turn: number }>(`/dialog/${current.value.id}/chat`, {
+      message: msg,
+      history: dialog.value.history.map(m => ({ role: m.role === 'user' ? 'user' : 'assistant', content: m.content })),
+      npcAssetId: dialog.value.cfg.npcAssetId,
+      systemPrompt: dialog.value.cfg.systemPrompt,
+    });
+    dialog.value.history.push({ role: 'npc', content: r.reply });
+    dialog.value.turn = r.turn;
+    // 退出条件判定：talk_turns 变量
+    const vars = { ...variables.value, talk_turns: r.turn };
+    try {
+      if (evalExpr(dialog.value.cfg.exitCondition, vars)) exitDialog();
+    } catch { /* 条件不合法时只能手动退出 */ }
+  } finally {
+    dialogSending.value = false;
+  }
+}
+
+function exitDialog() {
+  if (!dialog.value || !current.value) return;
+  const target = dialog.value.cfg.onExit;
+  dialogResolved.add(current.value.id);
+  dialog.value = null;
+  enter(target, '结束对话');
+}
 
 function startQte(it: QTEInteraction) {
   qte.value = it;
@@ -209,6 +309,8 @@ function choose(optionId: string) {
   if (!opt || !condMet(opt)) return;
   // 应用选项 effects
   if (opt.effects?.length) variables.value = applyEffects(opt.effects, variables.value);
+  // 分支选择分布统计（§10.2）
+  if (releaseId.value) void api.post(`/releases/${releaseId.value}/stats`, { optionId });
   if (opt.targetNodeId) {
     enter(opt.targetNodeId, opt.text);
   } else {
@@ -217,6 +319,10 @@ function choose(optionId: string) {
       .sort((a, b) => a.position.y - b.position.y)[0];
     if (next) enter(next.id, opt.text);
     else showOptions.value = true;
+  }
+  // 到达结局 → 完播统计
+  if (current.value?.isEnding && releaseId.value) {
+    void api.post(`/releases/${releaseId.value}/stats`, { completion: true });
   }
 }
 
@@ -253,7 +359,7 @@ function restart() {
   const start = nodes.value.find(n => n.isStart);
   if (start) enter(start.id);
 }
-function back() { router.push(`/studio/${projectId}`); }
+function back() { router.push(`/studio/${projectId.value}`); }
 </script>
 
 <style scoped>
@@ -282,4 +388,13 @@ function back() { router.push(`/studio/${projectId}`); }
 .acc-text { color: var(--accent); }
 .row { display: flex; gap: 8px; margin-top: 8px; }
 .loading { color: var(--dim); padding: 60px; text-align: center; }
+.dialog-overlay { position: absolute; inset: 0; background: rgba(0,0,0,.6); display: flex; align-items: center; justify-content: center; }
+.dialog-box { width: min(480px, 90%); max-height: 80%; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; display: flex; flex-direction: column; padding: 16px; gap: 10px; }
+.dialog-head { display: flex; justify-content: space-between; align-items: center; }
+.dialog-history { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; min-height: 160px; }
+.msg { padding: 8px 12px; border-radius: 10px; font-size: 14px; max-width: 85%; }
+.msg.npc { background: #22262f; align-self: flex-start; }
+.msg.user { background: var(--accent); align-self: flex-end; }
+.dialog-input { display: flex; gap: 8px; }
+.dialog-input input { flex: 1; }
 </style>

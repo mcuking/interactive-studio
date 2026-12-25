@@ -36,6 +36,7 @@
           :node="selected" :all-nodes="store.nodes"
           @changed="reload" @deleted="onDeleted"
         />
+        <TimelineEditor v-if="selected" :node-id="selected.id" :node-title="selected.sceneNo + ' ' + selected.title" />
         <QueuePanel :project-id="projectId" :tasks="store.tasks" @changed="reload" />
       </aside>
     </div>
@@ -52,6 +53,7 @@ import PipelinePanel from '../components/PipelinePanel.vue';
 import AssetPanel from '../components/AssetPanel.vue';
 import StoryCanvas from '../components/StoryCanvas.vue';
 import NodeEditor from '../components/NodeEditor.vue';
+import TimelineEditor from '../components/TimelineEditor.vue';
 import QueuePanel from '../components/QueuePanel.vue';
 import type { StoryNode } from '@interactive-studio/shared';
 
@@ -115,8 +117,12 @@ function onDeleted() {
 }
 async function publish() {
   try {
-    const r = await api.post<{ version: number }>(`/projects/${projectId}/publish`);
-    alert(`已发布 v${r.version}（快照不可变，继续编辑不影响线上版本）`);
+    const r = await api.post<{ version: number; status: string; reviewNotes: string[] }>(`/projects/${projectId}/publish`);
+    if (r.status === 'approved') {
+      alert(`已发布 v${r.version}（机审通过，快照不可变）`);
+    } else {
+      alert(`发布未通过机审：\n${r.reviewNotes.join('\n') || '无具体原因'}`);
+    }
     await reload();
   } catch (e) {
     alert((e as Error).message);

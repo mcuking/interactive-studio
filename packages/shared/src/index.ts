@@ -63,7 +63,15 @@ export interface VarSetInteraction {
   kind: 'var-set';
   effects: Effect[];            // 进入节点时生效
 }
-export type Interaction = QTEInteraction | VarSetInteraction;
+export interface FreeDialogInteraction {
+  kind: 'free-dialog';
+  npcAssetId: string;
+  systemPrompt: string;
+  exitCondition: string;        // 表达式（如 talk_turns >= 3）
+  greeting: string;
+  onExit: string;               // 退出对话后跳转节点 id
+}
+export type Interaction = QTEInteraction | VarSetInteraction | FreeDialogInteraction;
 
 export interface StoryOption {
   id: string;
@@ -167,6 +175,8 @@ export interface ResolvedPrompt {
 }
 
 // ---------- 发布快照（§10.1）：发布后不可变，播放器只读 Release ----------
+export type ReleaseStatus = 'reviewing' | 'approved' | 'rejected';
+
 export interface Release {
   id: string;
   projectId: string;
@@ -177,7 +187,46 @@ export interface Release {
   nodes: StoryNode[];
   entryNodeId: string;
   variables: VariableDecl[];
+  status: ReleaseStatus;        // 审核状态（§10.1 机审+人审）
+  reviewNotes: string[];        // 机审判定理由
   createdAt: number;
+}
+
+// ---------- 播放统计（§10.2 创作者数据） ----------
+export interface PlayStats {
+  releaseId: string;
+  plays: number;                          // 播放量
+  completions: number;                    // 到达结局数
+  optionCounts: Record<string, number>;   // optionId → 被选次数（分支选择分布）
+}
+
+// ---------- 剪辑器（§7）：编辑决策列表 EDL，预览零转码 ----------
+export interface TimelineClip {
+  id: string;
+  sourceUrl: string;            // 素材地址
+  in: number;                   // 素材内入点（秒）
+  out: number;                  // 素材内出点
+  volume: number;               // 0-1
+  transition?: 'cut' | 'fade' | 'dissolve';
+}
+export interface TimelineTrack {
+  id: string;
+  kind: 'video' | 'image' | 'audio' | 'subtitle' | 'interaction';
+  clips: TimelineClip[];
+  muted: boolean;
+}
+export interface Timeline {
+  nodeId: string;
+  tracks: TimelineTrack[];
+  updatedAt: number;
+}
+
+// ---------- 自由对话（M6） ----------
+export interface FreeDialogConfig {
+  npcAssetId: string;
+  systemPrompt: string;
+  exitCondition: string;        // 表达式，满足后退出对话（如 talk_turns >= 3）
+  greeting: string;
 }
 
 // ---------- 播放器 ----------
