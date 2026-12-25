@@ -1,0 +1,158 @@
+/**
+ * 存储层：SQLite 单文件，零配置起步。
+ * 所有实体以 JSON 文档存 rows 表，业务索引列单独抽出。
+ * 规模上来后可平滑迁 PG（数据访问都收在 store.ts 一个文件里）。
+ */
+import Database from 'better-sqlite3';
+import { nanoid } from 'nanoid';
+import type {
+  Project, Plan, Outline, Script, StoryNode, Asset, GenerationTask,
+} from '@interactive-studio/shared';
+
+const db = new Database(process.env.DB_PATH || 'interactive-studio.db');
+db.pragma('journal_mode = WAL');
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS projects (
+  id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS plans (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, data TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS outlines (
+  project_id TEXT PRIMARY KEY, data TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS scripts (
+  project_id TEXT PRIMARY KEY, data TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS nodes (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, data TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS assets (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, type TEXT NOT NULL, data TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tasks (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, status TEXT NOT NULL,
+  kind TEXT NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_nodes_project ON nodes(project_id);
+CREATE INDEX IF NOT EXISTS idx_assets_project ON assets(project_id);
+CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id, status);
+`);
+
+function get<T>(sql: string, ...args: unknown[]): T | null {
+  const row = db.prepare(sql).get(...args) as { data: string } | undefined;
+  return row ? JSON.parse(row.data) as T : null;
+}
+function all<T>(sql: string, ...args: unknown[]): T[] {
+  const rows = db.prepare(sql).all(...args) as { data: string }[];
+  return rows.map(r => JSON.parse(r.data) as T);
+}
+
+export const store = {
+  // Project
+  createProject(p: Omit<Project, 'id' | 'createdAt' | 'updatedAt'>): Project {
+    const now = Date.now();
+    const project: Project = { ...p, id: nanoid(10), createdAt: now, updatedAt: now };
+    db.prepare('INSERT INTO projects (id, data, updated_at) VALUES (?, ?, ?)')
+      .run(project.id, JSON.stringify(project), now);
+    return project;
+  },
+  getProject: (id: string) => get<Project>('SELECT data FROM projects WHERE id = ?', id),
+  listProjects: () => all<Project>('SELECT data FROM projects ORDER BY updated_at DESC'),
+  updateProject(id: string, patch: Partial<Project>): Project | null {
+    const cur = store.getProject(id);
+    if (!cur) return null;
+    const next = { ...cur, ...patch, id, updatedAt: Date.now() };
+    db.prepare('UPDATE projects SET data = ?, updated_at = ? WHERE id = ?')
+      .run(JSON.stringify(next), next.updatedAt, id);
+    return next;
+  },
+
+  // Plan
+  savePlans(projectId: string, plans: Omit<Plan, 'id' | 'projectId'>[]): Plan[] {
+    db.prepare('DELETE FROM plans WHERE project_id = ?').run(projectId);
+    const insert = db.prepare('INSERT INTO plans (id, project_id, data) VALUES (?, ?, ?)');
+    const saved = plans.map(p => {
+      const plan: Plan = { ...p, id: nanoid(10), projectId };
+      insert.run(plan.id, projectId, JSON.stringify(plan));
+      return plan;
+    });
+    return saved;
+  },
+  listPlans: (projectId: string) => all<Plan>('SELECT data FROM plans WHERE project_id = ?', projectId),
+  selectPlan(projectId: string, planId: string): void {
+    const plans = store.listPlans(projectId);
+    const update = db.prepare('UPDATE plans SET data = ? WHERE id = ?');
+    for (const p of plans) update.run(JSON.stringify({ ...p, selected: p.id === planId }), p.id);
+  },
+
+  // Outline / Script
+  saveOutline(o: Outline): void {
+    db.prepare('INSERT OR REPLACE INTO outlines (project_id, data) VALUES (?, ?)')
+      .run(o.projectId, JSON.stringify(o));
+  },
+  getOutline: (projectId: string) => get<Outline>('SELECT data FROM outlines WHERE project_id = ?', projectId),
+  saveScript(s: Script): void {
+    db.prepare('INSERT OR REPLACE INTO scripts (project_id, data) VALUES (?, ?)')
+      .run(s.projectId, JSON.stringify(s));
+  },
+  getScript: (projectId: string) => get<Script>('SELECT data FROM scripts WHERE project_id = ?', projectId),
+
+  // StoryNode
+  upsertNode(node: StoryNode): void {
+    db.prepare('INSERT OR REPLACE INTO nodes (id, project_id, data) VALUES (?, ?, ?)')
+      .run(node.id, node.projectId, JSON.stringify(node));
+  },
+  getNode: (id: string) => get<StoryNode>('SELECT data FROM nodes WHERE id = ?', id),
+  listNodes: (projectId: string) => all<StoryNode>('SELECT data FROM nodes WHERE project_id = ?', projectId),
+  deleteNode(id: string): void {
+    db.prepare('DELETE FROM nodes WHERE id = ?').run(id);
+  },
+  replaceNodes(projectId: string, nodes: StoryNode[]): void {
+    const tx = db.transaction(() => {
+      db.prepare('DELETE FROM nodes WHERE project_id = ?').run(projectId);
+      const insert = db.prepare('INSERT INTO nodes (id, project_id, data) VALUES (?, ?, ?)');
+      for (const n of nodes) insert.run(n.id, projectId, JSON.stringify(n));
+    });
+    tx();
+  },
+
+  // Asset
+  upsertAsset(asset: Asset): void {
+    db.prepare('INSERT OR REPLACE INTO assets (id, project_id, type, data) VALUES (?, ?, ?, ?)')
+      .run(asset.id, asset.projectId, asset.type, JSON.stringify(asset));
+  },
+  getAsset: (id: string) => get<Asset>('SELECT data FROM assets WHERE id = ?', id),
+  listAssets: (projectId: string) => all<Asset>('SELECT data FROM assets WHERE project_id = ?', projectId),
+  deleteAsset(id: string): void {
+    db.prepare('DELETE FROM assets WHERE id = ?').run(id);
+  },
+
+  // Task
+  createTask(t: Omit<GenerationTask, 'id' | 'createdAt' | 'status' | 'progress'>): GenerationTask {
+    const task: GenerationTask = {
+      ...t, id: nanoid(10), status: 'queued', progress: 0, createdAt: Date.now(),
+    };
+    db.prepare('INSERT INTO tasks (id, project_id, status, kind, data, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(task.id, task.projectId, task.status, task.kind, JSON.stringify(task), task.createdAt);
+    return task;
+  },
+  getTask: (id: string) => get<GenerationTask>('SELECT data FROM tasks WHERE id = ?', id),
+  listTasks: (projectId: string) =>
+    all<GenerationTask>('SELECT data FROM tasks WHERE project_id = ? ORDER BY created_at DESC', projectId),
+  updateTask(id: string, patch: Partial<GenerationTask>): GenerationTask | null {
+    const cur = store.getTask(id);
+    if (!cur) return null;
+    const next = { ...cur, ...patch, id };
+    db.prepare('UPDATE tasks SET status = ?, data = ? WHERE id = ?')
+      .run(next.status, JSON.stringify(next), id);
+    return next;
+  },
+  nextQueuedTask(): GenerationTask | null {
+    return get<GenerationTask>(
+      "SELECT data FROM tasks WHERE status = 'queued' ORDER BY created_at ASC LIMIT 1");
+  },
+};
+
+export { nanoid };
