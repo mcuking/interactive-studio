@@ -3,6 +3,7 @@
  * 职责：结构化输出（JSON Schema 约束）、失败重试、Mock 自动回退。
  * 未配置 LLM_API_KEY 时 USE_MOCK=true，所有调用方透明回退到 Mock 实现。
  */
+import './env.js';
 
 export const LLM_CONFIG = {
   apiKey: process.env.LLM_API_KEY ?? '',
