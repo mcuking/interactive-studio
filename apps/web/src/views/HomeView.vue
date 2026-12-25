@@ -21,6 +21,18 @@
       </div>
     </section>
 
+    <section v-if="feed.length">
+      <h2>作品广场</h2>
+      <div class="grid">
+        <div v-for="r in feed" :key="r.id" class="card proj" @click="playRelease(r.id)">
+          <div v-if="r.coverUrl" class="cover"><img :src="r.coverUrl" /></div>
+          <div class="title">{{ r.title }}</div>
+          <div class="muted">{{ r.synopsis }}</div>
+          <div class="meta"><span class="tag ok">v{{ r.version }} 已上架</span></div>
+        </div>
+      </div>
+    </section>
+
     <section>
       <h2>我的项目</h2>
       <div class="grid">
@@ -45,8 +57,11 @@ import { useRouter } from 'vue-router';
 import { api } from '../api';
 import type { Project } from '@interactive-studio/shared';
 
+interface FeedItem { id: string; projectId: string; title: string; synopsis: string; coverUrl: string | null; version: number }
+
 const router = useRouter();
 const projects = ref<Project[]>([]);
+const feed = ref<FeedItem[]>([]);
 const title = ref('');
 const idea = ref('');
 const aspect = ref<'16:9' | '9:16'>('16:9');
@@ -54,7 +69,10 @@ const style = ref('写实电影感');
 const creating = ref(false);
 
 onMounted(async () => {
-  projects.value = await api.get<Project[]>('/projects');
+  [projects.value, feed.value] = await Promise.all([
+    api.get<Project[]>('/projects'),
+    api.get<FeedItem[]>('/feed'),
+  ]);
 });
 
 async function create() {
@@ -69,6 +87,7 @@ async function create() {
   }
 }
 function open(id: string) { router.push(`/studio/${id}`); }
+function playRelease(id: string) { router.push(`/release/${id}`); }
 </script>
 
 <style scoped>
@@ -84,4 +103,7 @@ header { margin-bottom: 28px; }
 .proj:hover { border-color: var(--accent); }
 .proj .title { font-size: 16px; font-weight: 600; margin-bottom: 6px; }
 .proj .meta { display: flex; gap: 6px; align-items: center; margin-top: 10px; }
+.cover { margin: -14px -14px 10px; }
+.cover img { width: 100%; height: 120px; object-fit: cover; border-radius: 10px 10px 0 0; display: block; }
+section { margin-bottom: 28px; }
 </style>

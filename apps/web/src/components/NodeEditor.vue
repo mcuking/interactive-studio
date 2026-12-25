@@ -48,8 +48,21 @@
           </select>
         </div>
       </template>
+      <template v-else-if="it.kind === 'free-dialog'">
+        <input v-model="it.greeting" placeholder="NPC 开场白" />
+        <input v-model="it.systemPrompt" placeholder="NPC 人设（system prompt）" />
+        <div class="opt-line sub">
+          <input v-model="it.exitCondition" placeholder="退出条件，如 talk_turns >= 3" class="mono" />
+          <select v-model="it.onExit">
+            <option v-for="n in otherNodes" :key="n.id" :value="n.id">退出→{{ n.sceneNo }}</option>
+          </select>
+        </div>
+      </template>
     </div>
-    <button class="ghost" @click="addQte" :disabled="otherNodes.length < 2">+ 加 QTE</button>
+    <div class="opt-line">
+      <button class="ghost" @click="addQte" :disabled="otherNodes.length < 2">+ 加 QTE</button>
+      <button class="ghost" @click="addDialog" :disabled="!otherNodes.length">+ 加自由对话</button>
+    </div>
 
     <div class="row">
       <label class="chk"><input type="checkbox" v-model="draft.isEnding" /> 结局节点</label>
@@ -123,6 +136,14 @@ function addQte() {
   draft.value.interactions.push({
     kind: 'qte', durationMs: 3000, prompt: '快速反应！',
     onSuccess: otherNodes.value[0].id, onFail: otherNodes.value[1].id,
+  });
+}
+function addDialog() {
+  if (!draft.value || !otherNodes.value.length) return;
+  draft.value.interactions.push({
+    kind: 'free-dialog', npcAssetId: '', greeting: '……你来了。',
+    systemPrompt: '你是故事中的关键证人，知道一些内情但有所保留。',
+    exitCondition: 'talk_turns >= 3', onExit: otherNodes.value[0].id,
   });
 }
 

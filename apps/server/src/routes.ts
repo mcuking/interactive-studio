@@ -6,7 +6,9 @@ import { nanoid, store } from './store.js';
 import { validateTree } from './graph.js';
 import { submitTask, pump } from './queue.js';
 import { mockPlans, mockOutline, mockOutlineQuestions, mockStoryNodes } from './mock-story.js';
-import type { StoryNode, Asset, VariableDecl, Release, PlayState, SaveData } from '@interactive-studio/shared';
+import { machineReview } from './review.js';
+import { mockNpcReply } from './mock-npc.js';
+import type { StoryNode, Asset, VariableDecl, Release, PlayState, SaveData, Timeline } from '@interactive-studio/shared';
 
 const ok = <T>(data: T) => ({ ok: true as const, data });
 const err = (error: string) => ({ ok: false as const, error });
@@ -258,13 +260,17 @@ export function registerRoutes(app: FastifyInstance): void {
     const errors = validateTree(nodes, project.variables).filter(i => i.level === 'error');
     if (errors.length) return err(`发布被阻止：${errors.map(e => e.message).join('；')}`);
     const { synopsis, coverUrl } = (req.body ?? {}) as { synopsis?: string; coverUrl?: string };
+    // 机审：内容安全 + 结构完整性
+    const review = machineReview(project.title, synopsis ?? project.idea, nodes);
     const release = store.createRelease(id, {
       title: project.title,
       synopsis: synopsis ?? project.idea,
       coverUrl: coverUrl ?? nodes.find(n => n.storyboardUrl)?.storyboardUrl ?? null,
       nodes, entryNodeId: start.id, variables: project.variables,
+      status: review.status === 'approved' ? 'approved' : 'rejected',
+      reviewNotes: review.notes,
     });
-    store.updateProject(id, { status: 'published' });
+    if (review.status === 'approved') store.updateProject(id, { status: 'published' });
     return ok(release);
   });
 
@@ -300,6 +306,67 @@ export function registerRoutes(app: FastifyInstance): void {
     const { variables } = req.body as { variables: VariableDecl[] };
     const p = store.updateProject(id, { variables });
     return p ? ok(p) : err('项目不存在');
+  });
+
+  // ---------- 信息流（§10.2）：所有已上架作品 ----------
+  app.get('/api/feed', () => ok(store.listPublishedReleases().map(r => ({
+    id: r.id, projectId: r.projectId, title: r.title, synopsis: r.synopsis,
+    coverUrl: r.coverUrl, version: r.version, createdAt: r.createdAt,
+  }))));
+
+  // ---------- 播放统计上报（§10.2） ----------
+  app.post('/api/releases/:id/stats', (req) => {
+    const { id } = req.params as { id: string };
+    const body = req.body as { play?: boolean; completion?: boolean; optionId?: string };
+    return ok(store.bumpStats(id, body));
+  });
+  app.get('/api/releases/:id/stats', (req) => {
+    const s = store.getStats((req.params as { id: string }).id);
+    return s ? ok(s) : err('暂无统计');
+  });
+
+  // ---------- 剪辑器时间轴（§7 EDL） ----------
+  app.get('/api/nodes/:nodeId/timeline', (req) => {
+    const { nodeId } = req.params as { nodeId: string };
+    const t = store.getTimeline(nodeId);
+    if (t) return ok(t);
+    // 默认时间轴：一条视频轨，装入节点视频
+    const node = store.getNode(nodeId);
+    if (!node) return err('节点不存在');
+    const fallback: Timeline = {
+      nodeId, updatedAt: Date.now(),
+      tracks: [{
+        id: nanoid(8), kind: 'video', muted: false,
+        clips: node.videoUrl
+          ? [{ id: nanoid(8), sourceUrl: node.videoUrl, in: 0, out: 5, volume: 1, transition: 'cut' }]
+          : [],
+      }],
+    };
+    return ok(fallback);
+  });
+  app.put('/api/nodes/:nodeId/timeline', (req) => {
+    const { nodeId } = req.params as { nodeId: string };
+    const body = req.body as Omit<Timeline, 'nodeId' | 'updatedAt'>;
+    const t: Timeline = { ...body, nodeId, updatedAt: Date.now() };
+    store.upsertTimeline(t);
+    return ok(t);
+  });
+
+  // ---------- 自由对话（M6，Mock LLM NPC） ----------
+  app.post('/api/dialog/:nodeId/chat', (req) => {
+    const { nodeId } = req.params as { nodeId: string };
+    const { message, history, npcAssetId, systemPrompt } = req.body as {
+      message: string;
+      history: { role: string; content: string }[];
+      npcAssetId: string;
+      systemPrompt: string;
+    };
+    const node = store.getNode(nodeId);
+    const npc = store.getAsset(npcAssetId);
+    if (!node || !npc) return err('节点或 NPC 资产不存在');
+    // Mock NPC：真实环境走 LLM（systemPrompt + 剧本上下文 + history）；Mock 用规则回应
+    const reply = mockNpcReply(message, npc.name, npc.description, systemPrompt, history.length);
+    return ok({ reply, turn: history.length + 1 });
   });
 
   // 启动时恢复排队中的任务（进程重启不丢队列）

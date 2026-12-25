@@ -7,6 +7,7 @@ import Database from 'better-sqlite3';
 import { nanoid } from 'nanoid';
 import type {
   Project, Plan, Outline, Script, StoryNode, Asset, GenerationTask, Release, SaveData,
+  Timeline, PlayStats,
 } from '@interactive-studio/shared';
 
 const db = new Database(process.env.DB_PATH || 'interactive-studio.db');
@@ -48,6 +49,12 @@ CREATE TABLE IF NOT EXISTS saves (
 );
 CREATE INDEX IF NOT EXISTS idx_releases_project ON releases(project_id);
 CREATE INDEX IF NOT EXISTS idx_saves ON saves(release_id, player_key);
+CREATE TABLE IF NOT EXISTS timelines (
+  node_id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS stats (
+  release_id TEXT PRIMARY KEY, data TEXT NOT NULL
+);
 `);
 
 function get<T>(sql: string, ...args: unknown[]): T | null {
@@ -195,6 +202,46 @@ export const store = {
   getSave(releaseId: string, playerKey: string): SaveData | null {
     return get<SaveData>(
       'SELECT data FROM saves WHERE release_id = ? AND player_key = ?', releaseId, playerKey);
+  },
+  listSavesByRelease(releaseId: string): SaveData[] {
+    return all<SaveData>('SELECT data FROM saves WHERE release_id = ?', releaseId);
+  },
+
+  // Timeline（剪辑器 EDL）
+  getTimeline: (nodeId: string) =>
+    get<Timeline>('SELECT data FROM timelines WHERE node_id = ?', nodeId),
+  upsertTimeline(t: Timeline): void {
+    db.prepare('INSERT OR REPLACE INTO timelines (node_id, data, updated_at) VALUES (?, ?, ?)')
+      .run(t.nodeId, JSON.stringify(t), t.updatedAt);
+  },
+
+  // PlayStats（自增式聚合）
+  bumpStats(releaseId: string, patch: { play?: boolean; completion?: boolean; optionId?: string }): PlayStats {
+    const cur = store.getStats(releaseId) ?? {
+      releaseId, plays: 0, completions: 0, optionCounts: {},
+    };
+    if (patch.play) cur.plays++;
+    if (patch.completion) cur.completions++;
+    if (patch.optionId) cur.optionCounts[patch.optionId] = (cur.optionCounts[patch.optionId] ?? 0) + 1;
+    db.prepare('INSERT OR REPLACE INTO stats (release_id, data) VALUES (?, ?)')
+      .run(releaseId, JSON.stringify(cur));
+    return cur;
+  },
+  getStats(releaseId: string): PlayStats | null {
+    return get<PlayStats>('SELECT data FROM stats WHERE release_id = ?', releaseId);
+  },
+
+  // 信息流：所有已上架 Release
+  listPublishedReleases(): Release[] {
+    return all<Release>("SELECT data FROM releases WHERE json_extract(data, '$.status') = 'approved'")
+      .sort((a, b) => b.createdAt - a.createdAt);
+  },
+  updateReleaseStatus(id: string, status: Release['status'], notes: string[]): Release | null {
+    const r = store.getRelease(id);
+    if (!r) return null;
+    const next = { ...r, status, reviewNotes: notes };
+    db.prepare('UPDATE releases SET data = ? WHERE id = ?').run(JSON.stringify(next), id);
+    return next;
   },
 };
 

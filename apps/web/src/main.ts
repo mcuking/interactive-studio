@@ -13,6 +13,7 @@ const router = createRouter({
     { path: '/', component: HomeView },
     { path: '/studio/:id', component: StudioView },
     { path: '/play/:id', component: PlayView },
+    { path: '/release/:id', component: PlayView },  // 播放发布快照
   ],
 });
 
