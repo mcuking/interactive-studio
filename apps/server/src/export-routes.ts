@@ -166,9 +166,15 @@ export function registerExportRoutes(app: FastifyInstance): void {
       const file = await materializeMedia(rawUrl.trim(), workDir, 'probe');
       const info = await probeMediaFile(file, { url: rawUrl.startsWith('data:') ? 'data:inline' : rawUrl });
       if (!info.ok) throw new ExportError('unsupported_media', '文件不包含可用的视频或音频流。');
+      await fs.rm(workDir, { recursive: true, force: true });
+      workDir = '';
       reply.header('Cache-Control', 'no-store');
       return ok(info);
     } catch (e) {
+      if (workDir) {
+        await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
+        workDir = '';
+      }
       return failure(reply, e, 400);
     } finally {
       if (workDir) await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});

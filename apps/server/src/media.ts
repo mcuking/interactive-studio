@@ -95,6 +95,11 @@ export function mediaKindFromUrl(url: string): MediaProbeInfo['kind'] {
   return undefined;
 }
 
+// ffprobe 对静态图片报告的是编解码器/管道格式（如 png_pipe），不含 image 字样；
+// 请求地址又可能是剥离了 MIME 的 data:inline，因此以真实流信息识别单帧静图。
+const STILL_IMAGE_FORMATS = new Set(['png_pipe', 'jpeg_pipe', 'jpeg2000_pipe', 'webp_pipe', 'bmp_pipe', 'tiff_pipe', 'gif', 'image2', 'image2pipe']);
+const STILL_IMAGE_CODECS = new Set(['png', 'bmp', 'webp', 'tiff', 'gif', 'ppm', 'pgm', 'pbm', 'pcx', 'qoi', 'exr', 'jp2', 'jpeg2000', 'sgi', 'sunrast', 'xpm', 'dpx']);
+
 /** ffprobe JSON -> 规范化真实媒体信息（时长不写死，完全来自容器/流）。 */
 export async function probeMediaFile(filePath: string, opts: { signal?: AbortSignal; timeoutMs?: number; url?: string } = {}): Promise<MediaProbeInfo> {
   const timeoutMs = opts.timeoutMs ?? envMs('EXPORT_PROBE_TIMEOUT_MS', 20000);
@@ -127,7 +132,10 @@ export async function probeMediaFile(filePath: string, opts: { signal?: AbortSig
   const durationSec = formatDuration ?? (streamDurations.length ? Math.max(...streamDurations) : null);
   const formatName = String(parsed.format?.format_name ?? '');
   const heuristic = mediaKindFromUrl(opts.url ?? filePath);
-  const isStillImage = Boolean(video) && !audio && durationSec === null && (formatName.includes('image') || heuristic === 'image');
+  const formatNames = formatName.split(',').map(name => name.trim()).filter(Boolean);
+  const formatIsImage = formatNames.some(name => name.includes('image') || STILL_IMAGE_FORMATS.has(name));
+  const codecIsStillImage = typeof video?.codec_name === 'string' && STILL_IMAGE_CODECS.has(video.codec_name.toLowerCase());
+  const isStillImage = Boolean(video) && !audio && durationSec === null && (formatIsImage || heuristic === 'image' || codecIsStillImage);
   const kind: MediaProbeInfo['kind'] = video ? (isStillImage ? 'image' : 'video') : audio ? 'audio' : 'unknown';
   const rate = typeof video?.avg_frame_rate === 'string' && video.avg_frame_rate !== '0/0' ? video.avg_frame_rate : video?.r_frame_rate;
   let fps: number | undefined;
