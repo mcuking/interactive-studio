@@ -29,7 +29,7 @@ export function enqueueReleaseExport(release: Release, project: Project): { jobI
     const built = buildReleaseWork(release, project, quality);
     if (!built.ok) return { skipped: built.error };
     const job = exportService.enqueue({
-      projectId: project.id, kind: 'project', label: built.result.label, work: built.result.work,
+      projectId: project.id, kind: 'project', releaseId: release.id, label: built.result.label, work: built.result.work,
       sourceUpdatedAt: built.result.sourceUpdatedAt, includedNodes: built.result.includedNodes,
     });
     return { jobId: job.id };
@@ -90,7 +90,7 @@ export function registerExportRoutes(app: FastifyInstance): void {
         result = built.result;
       }
       const job = exportService.enqueue({
-        projectId: id, kind: 'project', label: result.label, work: result.work,
+        projectId: id, kind: 'project', releaseId: body.releaseId || undefined, label: result.label, work: result.work,
         sourceUpdatedAt: result.sourceUpdatedAt, includedNodes: result.includedNodes,
       });
       return ok(exportService.getPublic(job.id) ?? publicExportJob(job));
