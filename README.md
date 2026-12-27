@@ -1,49 +1,62 @@
 # Interactive Studio
 
-AI 互动影游创作平台（对标造化工坊）：剧本 → 资产 → 分镜 → 视频 → 互动 → 发布的全链路创作工具。
+AI 互动影游创作平台：剧本 → 资产 → 分镜 → 视频 → 互动 → 发布，并包含节点级视频剪辑、浏览器预览和服务端 FFmpeg 成片导出。
 
-## 技术栈
+## 技术栈与目录
 
 - **前端**：Vue 3 + Vite + TypeScript + Vue Flow（剧情树画布）+ Pinia
-- **服务端**：Node.js + Fastify + TypeScript + SQLite（better-sqlite3，零依赖起步）
-- **生成层**：executor 插件化架构，内置 Mock 生成器；接真实模型只需实现 `Executor` 接口
-- **Monorepo**：npm workspaces（`apps/web` 前端、`apps/server` 服务端、`packages/shared` 共享类型）
+- **服务端**：Node.js + Fastify + TypeScript + better-sqlite3；生成能力默认使用 Mock executor，成片导出使用真实 FFmpeg / FFprobe
+- **Monorepo**：npm workspaces。`apps/web` 是工作台与原生播放器，`apps/server` 是 API、任务队列与导出器，`packages/shared` 是共享类型、EDL 校验与播放计划纯函数（由 TypeScript 直接消费，无独立构建产物）
 
 ## 快速开始
 
+要求 Node.js ≥ 20（本次验证环境为 24.14.1）与 npm。首次使用需安装依赖；导出测试和实际渲染还会用到依赖提供的 `ffmpeg-static` / `ffprobe-static`。
+
 ```bash
 npm install
-npm run dev        # 同时起 server(:3199) 和 web(:5199)
+npm run dev        # server :3199 + web :5199，仅用于本地开发
 ```
 
-打开 http://localhost:5199
+打开 <http://localhost:5199>。已有正在运行的开发或评审实例时，不要为了验证脚本而重启它或更换端口。
 
-## 当前范围（M1-M6）
+常用工程命令（根目录执行）：
 
-- 项目 / 策划案 / 大纲 / 剧本三级生成（Mock LLM）
-- 剧情树画布：节点编辑、分支连线、环路检测、可达性校验
-- 资产系统：角色/场景/道具卡片、多定稿图、@引用注入（PromptAssembler）
-- 统一生成任务队列：批量分镜脚本 → 示意图 → Mock 视频，排队面板 + 进度 + 失败重试
-- 互动系统（M4）：QTE 限时点击、条件分支（手写 Pratt parser 的安全表达式求值器）、变量系统（声明/effects/置灰选项）
-- 分支播放器：执行引擎（变量 HUD、QTE 覆盖层、条件判定）、断点续播（每 15s 自动存档 + 手动继续）、分支路径记录
-- **发布闭环（M5）**：机审（敏感词 + 结构完整性检查）→ 通过上架/驳回带理由；作品信息流；播放统计（播放量/完播率/分支选择分布）
-- **剪辑器（§7）**：节点级 EDL 时间轴，多轨（视频/音/字幕）、片段切分裁剪、逐段音量、转场标记；预览零转码
-- **自由对话（M6）**：NPC 对话互动（Mock LLM，规则式回应占位），退出条件表达式驱动跳转
+| 命令 | 作用 |
+| --- | --- |
+| `npm run dev` / `dev:server` / `dev:web` | 启动开发服务；根 `dev` 用后台子进程同时启动两端 |
+| `npm run typecheck` | 服务端 `tsc --noEmit`，随后 Web `vue-tsc --noEmit` |
+| `npm run build` | `vue-tsc -b && vite build`，生成 `apps/web/dist`；服务端由 `tsx` 直接运行源码，不产出编译包 |
+| `npm test` | 先运行服务端 Vitest，再运行 Web Vitest |
+| `npm run test:server` / `test:web` | 单独运行服务端 / Web 测试 |
 
-## 待接真实能力
+## 当前能力
 
-- LLM 网关：`mock-story.ts` / `mock-npc.ts` 换成真实 LLM + JSON Schema 约束输出
-- 图/视频模型：`executors.ts` 里实现真 executor 注册进 registry
-- 内容安全：`review.ts` 换成真实机审模型
+- **策划与资产**：项目 / 策划案 / 大纲 / 剧本生成（Mock LLM）；角色、场景、道具卡片与多定稿图；`@引用` 注入 PromptAssembler。
+- **剧情与生成队列**：剧情树节点编辑、分支连线、环路检测、可达性校验；统一生成任务队列支持批量分镜脚本、示意图、Mock 视频、进度与失败重试。
+- **互动与分支播放器**：QTE、条件分支表达式、变量与 effects；变量 HUD、选择路径记录、每约 15 秒自动存档与继续播放。
+- **发布闭环**：敏感词与结构完整性机审、上架/驳回、作品信息流、播放与分支统计。审核通过且未被配置禁用时可自动入队项目成片。
+- **剪辑器**：节点级多轨 EDL（视频、图片、音频、字幕、互动）；片段入出点/裁剪、音量、显式转场时长、字幕样式、画中画布局与淡入淡出。主视频轨由浏览器原生播放器实时预览；多轨成片由服务端 FFmpeg 合成。
+- **编辑保护与素材校验**：编辑器向 `/api/media/probe` 探测真实素材，去重复用结果并显示实际时长；探测中、失败、缺少所需流、时长未知或入出点越界都会阻止保存。静态图片可自由设置显示时长，但入点须为 0（仅保留导出端 0.001 秒的舍入余量）。时间轴使用单调版本乐观锁，保存请求只在仍属于同一节点、同一次载入时生效；409 保留当前草稿并允许确认重新载入。保存中或存在未保存修改时，离开/切换编辑目标需明确确认。
+- **成片导出**：节点、项目、发布快照异步导出；持久化任务、重试、取消、进度与阶段、Range 播放和附件下载；成功产物为 H.264 + AAC MP4。
 
-## 目录
+### 剪辑预览、导出与边界
 
-```
-apps/
-  web/       # Vue3 创作工作台 + 播放器
-  server/    # Fastify API + 生成编排（Mock executor）
-packages/
-  shared/    # 前后端共享类型与协议（剧情树/资产/任务契约）
-docs/
-  tech-design.md   # 完整技术方案
-```
+详细契约、API、渲染流程和验证方法见 [视频剪辑与成片导出](docs/video-editor.md)。最重要的边界：
+
+- 浏览器预览只处理主视频轨的原生视频素材，支持 cut / fade / dissolve / wipe / slide / push 的视觉预览及主轨音量、音频淡变；**不实时混音、不运行最终响度限制与 AAC 编码，也不预览额外视频、图片画中画、配乐轨或烧录字幕**。
+- `push` 在浏览器中按滑入方向显示；服务端使用当前 FFmpeg 可用的 `slideleft` / `slideright` 兼容渲染，而不是独立的推移算法。最终编码、限幅结果和准确成片时长以服务端导出为准。
+- 共享 EDL 校验负责结构和数值范围；编辑期 UI 探测只针对当前时间轴引用的素材，保存接口本身不探测媒体。服务端在成片渲染阶段重新 FFprobe 真实素材并校验入出点与解码，是最终依据；不要用编辑期缓存替代导出端校验。
+- 互动轨目前只保存决策数据，不参与转场、音频或成片渲染；浏览器预览与最终成片在能力和像素/采样结果上不是逐帧/逐样本等价的。
+
+## 仍需真实能力或后续工作
+
+- LLM 网关：`mock-story.ts` / `mock-npc.ts` 目前为 Mock，需要接真实模型与 JSON Schema 约束。
+- 图/视频生成：`executors.ts` 注册 Mock executor；真实模型需实现 `Executor`。
+- 内容安全：`review.ts` 为规则机审占位，不是生产审核模型。
+- 媒体质量、浏览器端到端与异常恢复回归仍有未覆盖范围；不要把结构/时长探测或局部真实 FFmpeg 断言等同于完整的生产验收或画质认证。
+
+## 文档与交付物
+
+- [技术方案](docs/tech-design.md)：早期端到端产品蓝图；实际已实现范围以本 README 与专题文档为准。
+- [视频剪辑与成片导出](docs/video-editor.md)：当前 EDL、预览、乐观锁、渲染兼容、导出 API、测试与已知限制。
+- `deliverables/`：本地成片与验收记录，不纳入版本控制；其生成时间、来源和已验证范围应以对应报告为准。
