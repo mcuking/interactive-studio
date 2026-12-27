@@ -52,7 +52,8 @@
               <button class="ghost sm" :disabled="track.clips.length >= 500" @click="addClip(track)">+ 片段</button>
               <button v-if="track.kind !== 'video'" class="ghost sm danger-text" @click="removeTrack(track.id)">删轨</button>
             </div>
-            <p v-if="track.kind !== 'video'" class="hint">仅保存决策数据，不参与画面、混音、字幕或互动渲染。</p>
+            <p v-if="track.kind === 'interaction'" class="hint">仅保存决策数据，当前成片不执行互动触发。</p>
+            <p v-else-if="track.kind !== 'video'" class="hint">浏览器实时预览不显示此轨；保存后参与服务端素材合成（图片 / 配乐 / 字幕）。</p>
             <div class="clips">
               <div
                 v-for="(clip, ci) in track.clips" :key="clip.id"
@@ -69,7 +70,7 @@
                 </div>
                 <label class="field">
                   <span>{{ track.kind === 'video' ? '素材地址' : '素材引用（仅记录）' }}</span>
-                  <input v-model.trim="clip.sourceUrl" class="mono source" :placeholder="track.kind === 'video' ? '视频 URL，例如 /api/media/mock-video.mp4' : '输入非空的素材引用标识'" spellcheck="false" />
+                  <input v-model.trim="clip.sourceUrl" class="mono source" :placeholder="track.kind === 'video' || track.kind === 'image' || track.kind === 'audio' ? '素材 URL（http/blob/data 或 /api/media 本地地址）' : track.kind === 'subtitle' ? '字幕引用可留空，但必须填写字幕文字' : '互动素材引用'" spellcheck="false" />
                 </label>
                 <div class="clip-row">
                   <label>入点 <input v-model.number="clip.in" data-field="in" type="number" step="0.1" min="0" /></label>
@@ -82,9 +83,21 @@
                       <option value="cut">硬切</option>
                       <option value="fade">淡入 / 淡出（黑场过渡）</option>
                       <option value="dissolve">叠化（与前片段重叠）</option>
+                      <option value="wipe-left">擦除 · wipe-left</option>
+                      <option value="wipe-right">擦除 · wipe-right</option>
+                      <option value="slide-left">滑动 · slide-left</option>
+                      <option value="slide-right">滑动 · slide-right</option>
+                      <option value="push-left">推移 · push-left</option>
+                      <option value="push-right">推移 · push-right</option>
                     </select>
                   </label>
+                  <label v-if="clip.transition !== 'cut'" title="留空使用默认 0.5 秒；范围 0–10 秒">效果时长 <input v-model.number="clip.transitionSec" data-field="transitionSec" type="number" step="0.1" min="0" max="10" placeholder="默认 0.5" /></label>
                   <span class="muted clip-id mono">{{ clip.id }}</span>
+                </div>
+                <div class="clip-row second">
+                  <label title="片段在成片时间轴上的开始位置；留空表示 0">开始时间 <input v-model.number="clip.startSec" data-field="startSec" type="number" step="0.1" min="0" placeholder="0" /></label>
+                  <label>淡入 <input v-model.number="clip.fadeInSec" data-field="fadeInSec" type="number" step="0.1" min="0" placeholder="0" /></label>
+                  <label>淡出 <input v-model.number="clip.fadeOutSec" data-field="fadeOutSec" type="number" step="0.1" min="0" placeholder="0" /></label>
                 </div>
               </div>
               <p v-if="!track.clips.length" class="muted empty">空轨道</p>
@@ -93,7 +106,7 @@
           <p v-if="!timeline.tracks.length" class="muted empty">还没有轨道。可添加仅记录的音频/字幕轨；主视频轨可重新打开节点载入。</p>
         </div>
       </fieldset>
-      <p class="muted footnote">效果作用于片段入场：首段的淡入、叠化从黑场淡入；「淡入 / 淡出」会让前段淡出、后段淡入。转场和音量仅实时作用于预览，不会写回源视频。</p>
+      <p class="muted footnote">浏览器实时预览目前仅播放主视频轨的 cut / fade / dissolve；显式擦除、滑动、推移及图片、配乐、字幕、混合布局仅保存为 EDL，并在服务端 FFmpeg 成片中合成。互动轨当前仅保存决策数据。转场与音量不会写回源视频。</p>
     </template>
   </div>
 </template>
@@ -104,7 +117,7 @@ import { api, ApiError } from '../api';
 import { nanoid } from '../utils';
 import TimelinePlayer from './TimelinePlayer.vue';
 import {
-  activeClipsAt, buildTimelinePlan, isVideoSource, MOCK_VIDEO_DURATION_SEC, TIMELINE_TRACK_KINDS, TIMELINE_TRANSITIONS,
+  activeClipsAt, buildTimelinePlan, isVideoSource, MOCK_VIDEO_DURATION_SEC, normalizeTimelineTracks, TIMELINE_TRANSITIONS,
   type Timeline, type TimelineClip, type TimelineTrack,
 } from '@interactive-studio/shared';
 
@@ -203,40 +216,22 @@ const invalidClipIds = computed(() => {
   if (!timeline.value) return ids;
   for (const t of timeline.value.tracks) for (const c of t.clips) {
     const badNum = typeof c.in !== 'number' || typeof c.out !== 'number' || !Number.isFinite(c.in) || !Number.isFinite(c.out);
-    if (badNum || c.in < 0 || c.out <= c.in || !c.sourceUrl.trim() || typeof c.volume !== 'number' || !Number.isFinite(c.volume) || c.volume < 0 || c.volume > 1 || !TIMELINE_TRANSITIONS.includes(c.transition)) ids.add(c.id);
+    const hasSource = typeof c.sourceUrl === 'string' && !!c.sourceUrl.trim();
+    const hasTextOnlySubtitle = t.kind === 'subtitle' && !hasSource && typeof c.text === 'string' && !!c.text.trim();
+    if (badNum || c.in < 0 || c.out <= c.in || (!hasSource && !hasTextOnlySubtitle) || typeof c.volume !== 'number' || !Number.isFinite(c.volume) || c.volume < 0 || c.volume > 1 || !TIMELINE_TRANSITIONS.includes(c.transition)) ids.add(c.id);
   }
   return ids;
 });
 
-/** 客户端先给出明确错误，服务端仍会做最终白名单校验。 */
+/** 与保存接口共用 shared 的规范化规则，避免客户端比服务端更严或更松。 */
 const validationError = computed<string | null>(() => {
   if (!timeline.value) return null;
-  const tl = timeline.value;
-  if (tl.tracks.length > MAX_TRACKS) return `最多 ${MAX_TRACKS} 条轨道`;
-  const trackIds = new Set<string>();
-  const clipIds = new Set<string>();
-  for (const t of tl.tracks) {
-    if (!TIMELINE_TRACK_KINDS.includes(t.kind)) return '存在未知轨道类型';
-    if (trackIds.has(t.id)) return `轨道 id 重复：${t.id}`;
-    trackIds.add(t.id);
-    if (t.clips.length > MAX_CLIPS) return `${kindText(t.kind)}最多 ${MAX_CLIPS} 个片段`;
-    for (let i = 0; i < t.clips.length; i++) {
-      const c = t.clips[i];
-      const where = `${kindText(t.kind)}第 ${i + 1} 段`;
-      if (!c.id || clipIds.has(c.id)) return `${where}的片段 id 为空或重复`;
-      clipIds.add(c.id);
-      if (typeof c.sourceUrl !== 'string' || !c.sourceUrl.trim()) return `${where}：素材${t.kind === 'video' ? '地址' : '引用'}不能为空`;
-      if (typeof c.in !== 'number' || !Number.isFinite(c.in)) return `${where}：入点必须是有效数字`;
-      if (typeof c.out !== 'number' || !Number.isFinite(c.out)) return `${where}：出点必须是有效数字`;
-      if (c.in < 0) return `${where}：入点不能小于 0`;
-      if (c.out <= c.in) return `${where}：出点必须大于入点`;
-      if (typeof c.volume !== 'number' || !Number.isFinite(c.volume) || c.volume < 0 || c.volume > 1) return `${where}：音量必须在 0 到 1 之间`;
-      if (!TIMELINE_TRANSITIONS.includes(c.transition)) return `${where}：转场类型无效`;
-    }
+  try {
+    const normalized = normalizeTimelineTracks(toRaw(timeline.value).tracks);
+    return normalized.ok ? null : normalized.error;
+  } catch (e) {
+    return `时间轴无法校验：${errorText(e)}`;
   }
-  const videoTracks = tl.tracks.filter(t => t.kind === 'video');
-  if (videoTracks.length > 1) return '只能保留一条主视频轨';
-  return null;
 });
 const saveStatus = computed(() => {
   if (saving.value) return '保存中…';
