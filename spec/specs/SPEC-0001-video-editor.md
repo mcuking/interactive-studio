@@ -4,13 +4,13 @@ type: spec
 title: 视频剪辑与成片导出
 status: current
 date: 2026-12-27
-summary: 当前已实现的 EDL、浏览器预览、素材校验、保存保护、多轨导出及验证边界。
-related: [ADR-0001, ADR-0002, ADR-0003, ADR-0004, ADR-0005, ADR-0006, ADR-0007, INC-0001, IDEA-0001, IDEA-0003, VER-0001]
+summary: 剪辑与成片的现行契约，覆盖 EDL、预览、素材校验、多轨导出及 SAVE-01～04 保存条款与证据边界。
+related: [ADR-0001, ADR-0002, ADR-0003, ADR-0004, ADR-0005, ADR-0006, ADR-0007, INC-0001, IDEA-0001, IDEA-0003, VER-0001, VER-0002]
 ---
 
 # 视频剪辑与成片导出
 
-本文是当前剪辑与成片行为的**行为契约**。它描述仓库中**当前已经实现**的 EDL、浏览器预览、保存保护、服务端渲染与验收边界；源码、可运行测试和实际观测是可执行证据，用来说明实现是否满足本文。行为要改变时，须同时更新可执行证据与本文，不能仅以测试通过或源码现状替代契约。本文范围仅限剪辑与成片；其他模块的当前摘要见 [仓库 README](../../README.md)，系统模块关系见 [架构蓝图](../architecture/overview.md)，历史决定及代价见 [ADR 索引](../INDEX.md#adr)。早期全链路技术方案已移出当前文档集，只在 Git 历史（`4b7c49a`）中查阅，其中未落地的能力不能按已实现理解。
+本文规定剪辑与成片的**现行行为契约**，覆盖 EDL、浏览器预览、保存保护与服务端渲染。`current` 表示约定有效，不表示所有条款已通过验收；源码与实际运行说明实现是否满足约定，发现差距应修复或明确提出需求变更，不能仅按缺陷现状降低要求。新增目标先在草稿规格或变更说明中列出，合入时同步契约、实现和验证。本文的实现入口用于定位，证据范围与未覆盖内容见第 6 节。系统模块关系见 [架构蓝图](../architecture/overview.md)，取舍见 [ADR 索引](../INDEX.md#adr)。
 
 ## 1. EDL：编辑即可保存的决策列表
 
@@ -59,11 +59,29 @@ related: [ADR-0001, ADR-0002, ADR-0003, ADR-0004, ADR-0005, ADR-0006, ADR-0007, 
 
 **静帧分类（回归约束）**：静态图片没有可裁剪时长，必须由真实 FFprobe 的流、时长与容器/编码信息判为 `kind: "image"`，不能只靠 URL 后缀或 MIME。历史缺陷及根因见 [INC-0001](../issues/incidents/INC-0001-still-image-probe-misclassification.md)。现行 `media.ts` 依据真实静图容器（如 `png_pipe`、`jpeg_pipe`、`webp_pipe`）或静图编码器识别单帧无时长图片，仍要求没有音轨；H.264 视频与 WAV 音频仍按流类型分类。`media-still.test.ts` 用真实 FFmpeg 生成 PNG 并复现脱敏地址回归；导出端继续独立校验并拒绝越界片段。历史验收数字不构成本文或当前实现的验证结论。
 
-**保存冲突与未保存保护**：
+<a id="save-contract"></a>
 
-- 服务端返回单调递增的 `version`；保存请求携带 `expectedVersion`（也支持 `If-Match` 版本条件）。不匹配返回 409 / `timeline_version_conflict`，不覆盖服务器上的较新版本。
-- `timeline-save.ts` 按节点、载入令牌和编辑修订号归并响应。切换节点后旧响应被忽略；保存期间继续编辑时保留本地新草稿，只推进下一次保存的基础版本。409 时本页草稿保留，界面可复制内容并明确确认后才重新载入服务器版本。
-- `unsaved-guard.ts` 与 `UnsavedChangesDialog.vue` 保护存在未保存修改或保存进行中的离开/切换，覆盖时间轴编辑器、节点编辑器与工作台视图的集成入口。保护不是崩溃恢复或离线同步；浏览器关闭/刷新由原生确认提示，强制关闭仍可能丢失未提交草稿。
+### 保存冲突与未保存保护：稳定条款
+
+以下 ID 在本规格内保持稳定；变更和评审可引用 `SPEC-0001/SAVE-02`。普通修复沿用原 ID；改变要求须说明变化与兼容影响，不以测试存在代替验收。
+
+| 条款 | 条件与可观察结果 |
+| --- | --- |
+| **SAVE-01** | 成功保存生成单调递增 `version`。Web 请求携带 `expectedVersion`，API 也支持 `If-Match`。版本过期必须返回 409 / `timeline_version_conflict`，且不得覆盖服务器较新内容。直接 API 省略版本条件仍可无条件写入并递增，这是兼容边界，不是全客户端强制 CAS。 |
+| **SAVE-02** | 保存网络失败或 409 时，Web 必须保留当前草稿和未保存状态；409 不自动采纳响应中的服务器版本，只有用户明确确认重载后才替换本地内容。 |
+| **SAVE-03** | 切换节点或重新载入后，旧保存响应不得写入新草稿。保存期间发生新编辑时，只推进下次保存的基础版本，保留较新的本地内容及未保存状态。 |
+| **SAVE-04** | 有未保存修改或保存仍在进行时，离开／切换须等待用户选择；选择继续编辑保留当前页面与草稿。浏览器刷新／关闭使用原生提示；强制关闭不保证恢复，未提供离线合并或崩溃恢复。 |
+
+### 实现入口、回归映射与差距
+
+| 条款 | 实现入口 | 测试定位与证据边界 |
+| --- | --- | --- |
+| SAVE-01 | [服务端路由](../../apps/server/src/routes.ts) 的 timeline PUT；[存储](../../apps/server/src/store.ts) 的 `saveTimelineVersioned` | [timeline-version.test.ts](../../apps/server/src/timeline-version.test.ts)：`分配单调版本并以 409 返回服务器最新内容，不覆盖并发修改`。Fastify 注入＋隔离 SQLite，验证接口与持久数据，不是浏览器多窗口实测。 |
+| SAVE-02 | [timeline-save.ts](../../apps/web/src/timeline-save.ts) 的 `reduceSaveFailure`；[TimelineEditor.vue](../../apps/web/src/components/TimelineEditor.vue) 的 `save`／`reloadServerVersion` | [timeline-save.test.ts](../../apps/web/tests/timeline-save.test.ts)：`keeps the local draft and dirty state on network errors and never auto-overwrites a conflict`。纯逻辑与模拟状态，未挂载 Vue，不能证明真实页面重载确认接线。 |
+| SAVE-03 | [timeline-save.ts](../../apps/web/src/timeline-save.ts) 的 `reduceSaveSuccess`；[TimelineEditor.vue](../../apps/web/src/components/TimelineEditor.vue) 的 `save` | 同一[保存逻辑测试](../../apps/web/tests/timeline-save.test.ts)：`keeps edits made in flight and advances the version for the next save`、`ignores responses after a node switch, reload, or overlapping stale result`。纯函数响应归并，组件与真实网络竞态仍需 E2E。 |
+| SAVE-04 | [unsaved-guard.ts](../../apps/web/src/unsaved-guard.ts) 的 `UnsavedGuard`／`handleBeforeUnload`；[确认对话框](../../apps/web/src/components/UnsavedChangesDialog.vue) | [unsaved-guard.test.ts](../../apps/web/tests/unsaved-guard.test.ts)：`holds a dirty navigation until the user explicitly discards it`、`keeps the current editor and draft when the user chooses to keep editing`、`protects an in-flight save even if only saving is reported`。状态机与事件对象测试，未覆盖浏览器真实确认弹窗。 |
+
+本轮定向执行见 [VER-0002](../issues/verifications/VER-0002-spec-workflow-and-evidence.md)。真实浏览器双窗口冲突、组件重载确认与导航接线仍未验证，追踪于 [IDEA-0003](../issues/ideas/IDEA-0003-browser-e2e-and-multitrack-preview.md)；这不会降低 SAVE-01～04 的目标要求。
 
 ## 4. 导出任务与 API
 
@@ -118,4 +136,4 @@ related: [ADR-0001, ADR-0002, ADR-0003, ADR-0004, ADR-0005, ADR-0006, ADR-0007, 
 
 2026-12-27 的历史本地验收曾以真实 HTTP/FFmpeg 样本发现并回归静帧误分类与探测目录清理问题，详见 [INC-0001](../issues/incidents/INC-0001-still-image-probe-misclassification.md)。其通过数字、成片大小、编码结果与运行环境只属于当时的隔离样本，不是本规格的验收结论，也不是本轮测试结果，不能复制为当前 `npm test` 或生产就绪证据。
 
-当前各轮实际执行的命令、退出码、测试计数、局限与结果见 [VER-0001](../issues/verifications/VER-0001-editor-contract-and-regression.md)。已知边界：编辑期只探测当前时间轴实际引用的素材，结果为编辑体验服务；保存 API 不探测，最终仍由导出端重新校验。push 是 slide 兼容映射，不是独立算法；限幅后仍可能有 AAC 过冲；默认时间轴对任意外部视频的初始时长是估计值。注入渲染器测试覆盖控制流，真实 FFmpeg 样本只覆盖其输入与环境；均不等于真实供应商验收、完整浏览器验收、崩溃恢复保证、多平台长时间压制或画质认证。
+2026-12-27 早期全量运行见 [VER-0001](../issues/verifications/VER-0001-editor-contract-and-regression.md)，其中 PNG 执行表与结论存在矛盾，须结合其追加勘误阅读。随后未修改产品实现的保存冲突、真实 PNG 定向复核及文档工具验证见 [VER-0002](../issues/verifications/VER-0002-spec-workflow-and-evidence.md)。验证均绑定各自版本、环境与范围；缺少新的执行证据时不得把旧结果称为当前全量通过。编辑预检、保存 API、导出重探的边界见第 3 节；编码兼容、音频限幅与清理边界见第 5 节。

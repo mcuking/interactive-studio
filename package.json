@@ -17,7 +17,8 @@
     "test:server": "npm run test -w apps/server",
     "test:web": "npm run test -w apps/web",
     "spec:index": "node scripts/spec.mjs --write",
-    "spec:check": "node scripts/spec.mjs --check"
+    "spec:check": "node scripts/spec.mjs --check",
+    "spec:test": "node --test scripts/spec.test.mjs"
   },
   "engines": {
     "node": ">=20"

@@ -2,13 +2,13 @@
 
 > 本文件由 `node scripts/spec.mjs --write` 确定性生成，请勿手动编辑。运行 `npm run spec:check` 校验记录、链接与本索引。
 
-共 13 条有效记录；`spec/_templates/` 下的空白模板不是记录，不参与编号、引用或本索引。日期为记录日期，不代表历史决定或测试发生日期。权威说明与生命周期见 [工程上下文指南](README.md)。
+共 14 条有效记录；`spec/_templates/` 下的空白模板不是记录，不参与编号、引用或本索引。日期为记录日期，不代表历史决定或测试发生日期。权威说明与生命周期见 [工程上下文指南](README.md)。
 
-## 现行规格
+## 行为规格
 
 | 编号 | 状态 | 日期 | 标题 | 摘要 |
 | --- | --- | --- | --- | --- |
-| [SPEC-0001](specs/SPEC-0001-video-editor.md) | `current` | 2026-12-27 | 视频剪辑与成片导出 | 当前已实现的 EDL、浏览器预览、素材校验、保存保护、多轨导出及验证边界。 |
+| [SPEC-0001](specs/SPEC-0001-video-editor.md) | `current` | 2026-12-27 | 视频剪辑与成片导出 | 剪辑与成片的现行契约，覆盖 EDL、预览、素材校验、多轨导出及 SAVE-01～04 保存条款与证据边界。 |
 
 <a id="adr"></a>
 
@@ -36,10 +36,11 @@
 
 | 编号 | 状态 | 日期 | 标题 | 摘要 |
 | --- | --- | --- | --- | --- |
-| [INC-0001](issues/incidents/INC-0001-still-image-probe-misclassification.md) | `mitigated` | 2026-12-27 | PNG 静帧被误判为视频且探测临时目录在响应时残留 | 历史本地真实验收发现真实 PNG 因 png_pipe 与脱敏地址不匹配旧启发式而被判为视频，失败响应时探针目录也可能残留；历史修复已记录，本轮静态 PNG 分支通过但真实生成分类仍需后续验证。 |
+| [INC-0001](issues/incidents/INC-0001-still-image-probe-misclassification.md) | `mitigated` | 2026-12-27 | PNG 静帧被误判为视频且探测临时目录在响应时残留 | 历史 PNG 误判和探测目录清理问题已记录；新一轮真实 PNG 回归通过，HTTP 响应时清理尚待复核，保留 mitigated 并明确关闭条件。 |
 
 ## Verification 与测试证据
 
 | 编号 | 状态 | 日期 | 标题 | 摘要 |
 | --- | --- | --- | --- | --- |
-| [VER-0001](issues/verifications/VER-0001-editor-contract-and-regression.md) | `failed` | 2026-12-27 | 编辑器契约、工程记录校验与本轮回归 | 实际运行静帧定向回归、Node 24 服务端与 Web 测试、类型检查及隔离校验；整体判为失败，保留默认 Node 全量异常和探测格式与校验器边界。 |
+| [VER-0001](issues/verifications/VER-0001-editor-contract-and-regression.md) | `failed` | 2026-12-27 | 编辑器契约、工程记录校验与本轮回归 | 早期回归记录保留 failed 与默认 Node 环境异常；PNG 执行表和结论有矛盾，已追加勘误，后续定向复核见 VER-0002。 |
+| [VER-0002](issues/verifications/VER-0002-spec-workflow-and-evidence.md) | `passed` | 2026-12-27 | 规格工作流、校验器与保存及静帧证据复核 | 31 项规格工具回归在 Node 20/22/24 下通过，保存与真实 PNG 定向 21 项通过；历史证据已勘误，HTTP 清理、浏览器和全量产品测试不在本轮范围。 |

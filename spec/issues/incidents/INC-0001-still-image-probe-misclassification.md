@@ -4,8 +4,8 @@ type: incident
 title: PNG 静帧被误判为视频且探测临时目录在响应时残留
 status: mitigated
 date: 2026-12-27
-summary: 历史本地真实验收发现真实 PNG 因 png_pipe 与脱敏地址不匹配旧启发式而被判为视频，失败响应时探针目录也可能残留；历史修复已记录，本轮静态 PNG 分支通过但真实生成分类仍需后续验证。
-related: [SPEC-0001, ADR-0004, IDEA-0003, VER-0001]
+summary: 历史 PNG 误判和探测目录清理问题已记录；新一轮真实 PNG 回归通过，HTTP 响应时清理尚待复核，保留 mitigated 并明确关闭条件。
+related: [SPEC-0001, ADR-0004, IDEA-0001, IDEA-0003, VER-0001, VER-0002]
 ---
 
 ## 历史影响与证据来源
@@ -29,3 +29,10 @@ related: [SPEC-0001, ADR-0004, IDEA-0003, VER-0001]
 
 - 状态为 `mitigated`，不写 `resolved`／`closed`。历史修复与 `e98521d` 锚点保留；本轮 [VER-0001](../verifications/VER-0001-editor-contract-and-regression.md) 的定向调用通过的是当前被替换为常量的 PNG 探测分支，未证实真实 FFmpeg 输出在交付代码下被正确恢复判为静帧。真实 FFprobe 返回的 `png_pipe`、图像格式枚举及 URL 脱敏机制仍要求保留静态图片的特殊处理，不凭本次测试通过宣称真实生成回归已经完成。
 - 当前已实际核对的是这类 PNG 的常量分支、探测器相关逻辑与历史机制，不广推所有图片编码、视频容器、异常或并发探测。浏览器实际使用探测结果仍未验证，见 [IDEA-0003](../ideas/IDEA-0003-browser-e2e-and-multitrack-preview.md)；当前结果并非真实浏览器验收。
+
+## 后续证据与关闭条件：2026-12-27（UTC+08:00）
+
+- 上述“本轮只覆盖常量分支”的历史描述与 VER-0001 的 Node 24 执行表存在矛盾；该报告已[追加勘误](../verifications/VER-0001-editor-contract-and-regression.md)。保留原始时间线，不据现有文字判定当时实际执行分支。
+- 新的 [VER-0002](../verifications/VER-0002-spec-workflow-and-evidence.md) 在 `ec047d9` 的未修改产品源码上执行真实 FFmpeg 生成 PNG、用 `data:inline` 调用 `probeMediaFile` 的定向测试。结果与范围以该记录为准；测试没有以常量 PNG 替换生成步骤。
+- 本事故包含两项原始问题，关闭条件分别为：① 真实生成的 PNG 在脱敏地址下识别为无时长静帧；② 真实 HTTP 探测成功和失败响应返回时，自身探测工作目录均已清理。新证据覆盖第①项，第②项本轮未重新执行，故状态继续为 `mitigated`，不再以“PNG 只测试常量”作为当前理由。
+- 满足上述有界回归并明确残余风险后，可据新验证关闭；不要求证明所有媒体编码或崩溃路径。FFmpeg 导出取消／进程强杀清理与浏览器集成是其他验证范围，分别由 [IDEA-0001](../ideas/IDEA-0001-real-ffmpeg-cancel-and-cleanup.md) 与 [IDEA-0003](../ideas/IDEA-0003-browser-e2e-and-multitrack-preview.md) 追踪。
