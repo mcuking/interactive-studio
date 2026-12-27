@@ -67,6 +67,7 @@ export function resolveExportQuality(input: ExportRequest['quality'], aspect: '1
 export interface CreateExportInput {
   projectId: string;
   kind: ExportKind;
+  releaseId?: string;
   label: string;
   work: ExportWorkSpec;
   nodeId?: string;
@@ -85,7 +86,8 @@ export interface ExportListFilter {
 /** 对外公开的任务视图：剥离冻结时间轴、内部诊断与磁盘文件名。 */
 export function publicExportJob(job: StoredExportJob): ExportJob {
   const { work: _work, artifactFile: _artifactFile, diagnostic: _diagnostic, ...pub } = job;
-  return job.work.releaseId ? { ...pub, releaseId: job.work.releaseId } : pub;
+  const releaseId = job.releaseId ?? job.work.releaseId;
+  return releaseId ? { ...pub, releaseId } : pub;
 }
 
 function envInt(name: string, fallback: number, min: number, max: number): number {
@@ -144,7 +146,7 @@ export class ExportService {
   enqueue(input: CreateExportInput): StoredExportJob {
     const id = `exp_${nanoid(12)}`;
     const job: StoredExportJob = {
-      id, projectId: input.projectId, kind: input.kind, label: input.label,
+      id, projectId: input.projectId, kind: input.kind, label: input.label, releaseId: input.releaseId,
       status: 'queued', progress: 0, attempts: 0, createdAt: Date.now(), stage: 'queued',
       nodeId: input.nodeId, sourceUpdatedAt: input.sourceUpdatedAt,
       includedNodes: input.includedNodes, retryOf: input.retryOf,
@@ -158,7 +160,7 @@ export class ExportService {
   list(projectId: string, filter: ExportListFilter = {}): ExportJob[] {
     return this.db.listExports(projectId).filter(j => (
       (!filter.nodeId || j.nodeId === filter.nodeId) &&
-      (!filter.releaseId || j.work.releaseId === filter.releaseId) &&
+      (!filter.releaseId || (j.releaseId ?? j.work.releaseId) === filter.releaseId) &&
       (!filter.kind || j.kind === filter.kind) &&
       (!filter.status || j.status === filter.status)
     )).map(publicExportJob);

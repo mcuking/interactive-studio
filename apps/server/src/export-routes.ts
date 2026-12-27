@@ -69,14 +69,15 @@ export function registerExportRoutes(app: FastifyInstance): void {
       const body = (req.body ?? {}) as ExportRequest;
       const project = store.getProject(id);
       if (!project) return reply.code(404).send({ ok: false, error: '项目不存在', code: 'not_found' });
-      if (body.releaseId !== undefined && typeof body.releaseId !== 'string') {
-        return reply.code(400).send({ ok: false, error: 'releaseId 必须是字符串。' });
+      if (body.releaseId !== undefined && (typeof body.releaseId !== 'string' || !body.releaseId.trim())) {
+        return reply.code(400).send({ ok: false, error: 'releaseId 必须是非空字符串。' });
       }
       const quality = resolveExportQuality(body.quality, project.aspect);
       let result;
       if (body.releaseId) {
         const release = store.getRelease(body.releaseId);
         if (!release || release.projectId !== id) return reply.code(404).send({ ok: false, error: 'Release 不存在', code: 'not_found' });
+        if (release.status !== 'approved') return reply.code(400).send({ ok: false, error: '仅已通过的发布快照可以导出。', code: 'release_not_approved' });
         const built = buildReleaseWork(release, project, quality);
         if (!built.ok) return reply.code(400).send({ ok: false, error: built.error, code: 'invalid_timeline' });
         result = built.result;
@@ -90,7 +91,7 @@ export function registerExportRoutes(app: FastifyInstance): void {
         result = built.result;
       }
       const job = exportService.enqueue({
-        projectId: id, kind: 'project', releaseId: body.releaseId || undefined, label: result.label, work: result.work,
+        projectId: id, kind: 'project', releaseId: body.releaseId, label: result.label, work: result.work,
         sourceUpdatedAt: result.sourceUpdatedAt, includedNodes: result.includedNodes,
       });
       return ok(exportService.getPublic(job.id) ?? publicExportJob(job));
