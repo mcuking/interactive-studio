@@ -253,7 +253,7 @@ export async function renderTimeline(opts: RenderOptions): Promise<RenderArtifac
   const audioLabels: string[] = [];
   const primaryTrack = tracks.find(t => t.kind === 'video');
   const primaryId = primaryTrack?.id;
-  // 1) 主视频轨：真实裁剪/缩放/帧率统一/转场（cut concat、fade 包络、dissolve xfade 重叠）。
+  // 1) 主视频轨：真实裁剪/缩放/帧率统一/转场（cut concat、fade 黑场包络、重叠转场 xfade）。
   const primaryInfo = [] as Array<{ idx: number; probe: Awaited<ReturnType<typeof probeMediaFile>>; clip: typeof plan.clips[number] }>;
   for (let i = 0; i < plan.clips.length; i++) {
     const clip = plan.clips[i]!;
@@ -293,7 +293,11 @@ export async function renderTimeline(opts: RenderOptions): Promise<RenderArtifac
       if (clip.dissolveIn > 0.001) {
         next = `vx${i}`;
         const offset = round6(clip.timelineStart);
-        filters.push(`[${current}][${segLabels[i]!}]xfade=transition=fade:duration=${round6(clip.dissolveIn)}:offset=${offset}[${next}]`);
+        const effect: Record<string, string> = {
+          dissolve: 'fade', 'wipe-left': 'wipeleft', 'wipe-right': 'wiperight',
+          'slide-left': 'slideleft', 'slide-right': 'slideright', 'push-left': 'pushleft', 'push-right': 'pushright',
+        };
+        filters.push(`[${current}][${segLabels[i]!}]xfade=transition=${effect[clip.transition] ?? 'fade'}:duration=${round6(clip.dissolveIn)}:offset=${offset}[${next}]`);
       } else {
         next = `vc${i}`;
         filters.push(`[${current}][${segLabels[i]!}]concat=n=2:v=1:a=0[${next}]`);
@@ -350,8 +354,17 @@ export async function renderTimeline(opts: RenderOptions): Promise<RenderArtifac
         const { filePath, probe } = await prepare(clip.sourceUrl, label);
         if (!probe.hasVideo) throw new ExportError('invalid_input', `${label}的素材不是可解码的图片/视频。`);
         if (start >= D) continue;
+        if (probe.durationSec === null) {
+          if (clip.in > 0.001) throw new ExportError('invalid_input', `${label}是静态图片，入点必须为 0（没有可裁剪的时长）。`);
+        } else {
+          if (clip.in < 0 || clip.in >= probe.durationSec - 0.001) throw new ExportError('invalid_input', `${label}的入点 ${clip.in}s 超出素材时长 ${probe.durationSec.toFixed(2)}s。`);
+          mediaDurationError(label, clip.out, probe.durationSec);
+        }
         const shown = round6(Math.min(dur, D - start));
-        const idx = addInput(['-loop', '1', '-framerate', String(FPS), '-t', String(shown)], filePath);
+        const animated = probe.kind !== 'image' && probe.durationSec !== null;
+        const idx = animated
+          ? addInput(['-ss', String(clip.in), '-t', String(shown)], filePath)
+          : addInput(['-loop', '1', '-framerate', String(FPS), '-t', String(shown)], filePath);
         const geo = overlayGeometry(W, H, clip.layout, true);
         const steps = [
           `[${idx}:v:0]trim=start=0:duration=${shown}`, 'setpts=PTS-STARTPTS', `fps=${FPS}`,
