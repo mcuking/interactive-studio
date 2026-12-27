@@ -38,6 +38,7 @@
           @changed="reload" @deleted="onDeleted"
         />
         <TimelineEditor v-if="selected" :node-id="selected.id" :node-title="selected.sceneNo + ' ' + selected.title" :video-url="selected.videoUrl" />
+        <ExportPanel :project-id="projectId" :node-id="selected?.id" :release-id="latestReleaseId" />
         <QueuePanel :project-id="projectId" :tasks="store.tasks" @changed="reload" />
       </aside>
     </div>
@@ -55,6 +56,7 @@ import AssetPanel from '../components/AssetPanel.vue';
 import StoryCanvas from '../components/StoryCanvas.vue';
 import NodeEditor from '../components/NodeEditor.vue';
 import TimelineEditor from '../components/TimelineEditor.vue';
+import ExportPanel from '../components/ExportPanel.vue';
 import QueuePanel from '../components/QueuePanel.vue';
 import type { Release, StoryNode } from '@interactive-studio/shared';
 

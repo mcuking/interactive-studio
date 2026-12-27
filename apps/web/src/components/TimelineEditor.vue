@@ -5,10 +5,11 @@
       <div class="head-actions">
         <button class="ghost sm" :disabled="!timeline || saving || (timeline.tracks.length >= 32)" @click="addTrack('audio')">+ 音轨</button>
         <button class="ghost sm" :disabled="!timeline || saving || (timeline.tracks.length >= 32)" @click="addTrack('subtitle')">+ 字幕轨</button>
+        <button v-if="conflict" class="ghost sm" data-testid="timeline-reload" :disabled="saving" @click="load(props.nodeId)">重新载入服务器版本</button>
         <button class="sm" data-testid="timeline-save" :disabled="!timeline || !dirty || saving || !!validationError" @click="save">保存时间轴</button>
       </div>
     </div>
-    <p class="muted">编辑决策列表（EDL）：用浏览器原生 video 实时拼播。发布只冻结 EDL 快照，<b>不转码、不合成、不导出</b>。</p>
+    <p class="muted">编辑决策列表（EDL）：浏览器实时拼播当前可播放的主视频轨（cut / fade / dissolve）；服务端成片导出还会合成多轨画面、字幕、配乐与转场。</p>
 
     <div v-if="loadError" class="error-box" role="alert">
       <span>{{ loadError }}</span>
@@ -99,7 +100,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, ref, toRaw, watch } from 'vue';
-import { api } from '../api';
+import { api, ApiError } from '../api';
 import { nanoid } from '../utils';
 import TimelinePlayer from './TimelinePlayer.vue';
 import {
@@ -121,6 +122,7 @@ const loading = ref(false);
 const loadError = ref('');
 const saving = ref(false);
 const saveError = ref('');
+const conflict = ref(false);
 const notice = ref('');
 const dirty = ref(false);
 const editRevision = ref(0);
@@ -247,6 +249,7 @@ async function load(id: string | null) {
   const token = ++loadToken;
   loadError.value = '';
   saveError.value = '';
+  conflict.value = false;
   notice.value = '';
   dirty.value = false;
   saving.value = false;
@@ -403,6 +406,7 @@ async function save() {
   const loadTokenAtSend = loadToken;
   saveError.value = '';
   notice.value = '';
+  conflict.value = false;
   saving.value = true;
   const revisionAtSend = editRevision.value;
   // tracks 被 Vue 深度代理，structuredClone 不认识 Proxy；先取原始对象再生成保存快照。
@@ -412,6 +416,9 @@ async function save() {
     if (props.nodeId !== nodeId || !timeline.value || loadToken !== loadTokenAtSend) return;
     // 保存期间又发生编辑（如素材 watcher 追加片段）时，不能用旧响应覆盖较新的本地草稿。
     if (editRevision.value !== revisionAtSend) {
+      // 服务器已接受旧快照并生成新版本；保留本地较新的轨道，但推进版本，避免下次保存误报自我冲突。
+      hydrating = true;
+      try { timeline.value.version = updated.version; } finally { hydrating = false; }
       savedAt.value = Date.now();
       notice.value = '较早版本已保存，但保存期间又有新修改；当前草稿仍标为未保存，请再次保存。';
       return;
@@ -426,7 +433,12 @@ async function save() {
     savedAt.value = Date.now();
     notice.value = '时间轴已保存。草稿试玩将使用这份 EDL；已发布快照不会改变。';
   } catch (e) {
-    if (props.nodeId === nodeId && loadToken === loadTokenAtSend) saveError.value = `保存失败：${errorText(e)}`;
+    if (props.nodeId === nodeId && loadToken === loadTokenAtSend) {
+      if (e instanceof ApiError && e.status === 409) {
+        conflict.value = true;
+        saveError.value = `${errorText(e)} 当前草稿仍保留在本页，可复制需要的内容后重新载入。`;
+      } else saveError.value = `保存失败：${errorText(e)}`;
+    }
   } finally {
     if (props.nodeId === nodeId && loadToken === loadTokenAtSend) saving.value = false;
   }
