@@ -13,7 +13,7 @@
             <button class="ghost sm" data-testid="timeline-cancel-reload" :disabled="saving" @click="confirmReload = false">取消</button>
           </template>
         </template>
-        <button class="sm" data-testid="timeline-save" :disabled="!timeline || !dirty || saving || !!validationError" @click="save">保存时间轴</button>
+        <button class="sm" data-testid="timeline-save" :disabled="!timeline || !dirty || saving || !!validationError || materialSummary.checking || materialSummary.errors.length > 0" @click="save">保存时间轴</button>
       </div>
     </div>
     <p class="muted">编辑决策列表（EDL）：浏览器实时拼播主视频轨（cut / fade / dissolve 与 wipe / slide / push 方向预览）；服务端成片导出还会合成多轨画面、字幕、配乐、混音与转场。</p>
@@ -43,6 +43,11 @@
       </div>
       <p v-if="notice" class="notice-line" role="status">{{ notice }}</p>
       <p v-if="validationError" class="err-text validation" role="alert">{{ validationError }}</p>
+      <p v-if="materialSummary.checking && materialUrls.length > 0" class="muted" role="status" data-testid="material-checking">正在向服务端探测素材真实时长；全部媒体片段校验完成前不能保存。</p>
+      <div v-if="materialSummary.errors.length > 0" class="error-box" role="alert" data-testid="material-validation">
+        <span>素材时长校验未通过，修正来源或入出点后才能保存：{{ materialSummary.errors.join('；') }}</span>
+        <button class="ghost sm" @click="retryMaterialProbes">重新探测</button>
+      </div>
       <p v-if="saveError" class="err-text validation" role="alert">{{ saveError }}</p>
       <div class="meta">
         <span>原生 video 实时拼播 · 主视频轨按顺序生效</span>
@@ -75,6 +80,7 @@
                   <button class="mini" title="下移片段" :disabled="ci === track.clips.length - 1" @click.stop="moveClip(track, ci, 1)">↓</button>
                   <button class="mini danger-text" title="删除片段" @click.stop="removeClip(track, clip.id)">删</button>
                 </div>
+                <p v-if="materialFor(clip.id)" class="material-line" :class="materialFor(clip.id)!.status" :data-status="materialFor(clip.id)!.status" data-testid="clip-material-status">{{ materialText(clip.id) }}</p>
                 <label class="field">
                   <span>{{ track.kind === 'video' ? '素材地址' : '素材引用（仅记录）' }}</span>
                   <input v-model.trim="clip.sourceUrl" class="mono source" :placeholder="track.kind === 'video' || track.kind === 'image' || track.kind === 'audio' ? '素材 URL（http/blob/data 或 /api/media 本地地址）' : track.kind === 'subtitle' ? '字幕引用可留空，但必须填写字幕文字' : '互动素材引用'" spellcheck="false" />
@@ -127,6 +133,7 @@ import { handleBeforeUnload, type UnsavedState } from '../unsaved-guard';
 import {
   assignOptionalNumber, createSaveSnapshot, reduceSaveFailure, reduceSaveSuccess, saveRequestBody, timelineVersion,
 } from '../timeline-save';
+import { collectMaterialRefs, MediaProbeCache, summarizeMaterials } from '../material-duration';
 import {
   activeClipsAt, buildTimelinePlan, isVideoSource, MOCK_VIDEO_DURATION_SEC, normalizeTimelineTracks, TIMELINE_TRANSITIONS,
   type Timeline, type TimelineClip, type TimelineTrack,
@@ -154,6 +161,12 @@ const editRevision = ref(0);
 const savedAt = ref<number | null>(null);
 const previewTime = ref(0);
 const selectedClipId = ref<string | null>(null);
+const mediaProbeRevision = ref(0);
+// 探测结果也是异步 UI 状态：缓存不依赖 Vue，由 revision 通知 computed 重新汇总。
+const mediaProbes = new MediaProbeCache(
+  url => api.post<unknown>('/media/probe', { url }),
+  () => { mediaProbeRevision.value += 1; },
+);
 let loadToken = 0;
 let hydrating = false;
 
@@ -179,6 +192,13 @@ watch(() => timeline.value?.tracks, () => {
   editRevision.value += 1;
   dirty.value = true;
 }, { deep: true });
+
+const materialSummary = computed(() => {
+  mediaProbeRevision.value;
+  return summarizeMaterials(timeline.value?.tracks ?? [], url => mediaProbes.get(url));
+});
+const materialUrls = computed(() => collectMaterialRefs(timeline.value?.tracks ?? []).map(r => r.url));
+watch(materialUrls, urls => { void mediaProbes.ensure(urls); }, { immediate: true });
 
 // 生成完成或切换节点素材后，仅在用户没有未保存修改且主轨为空时自动放入新素材。
 watch(() => props.videoUrl, url => {
@@ -227,10 +247,24 @@ function clipDurationText(clip: TimelineClip): string {
 function volumeText(v: unknown): string {
   return typeof v === 'number' && Number.isFinite(v) ? v.toFixed(2) : '无效';
 }
+function materialFor(clipId: string) { return materialSummary.value.byClipId.get(clipId); }
+function materialText(clipId: string): string {
+  const result = materialFor(clipId);
+  if (!result) return '';
+  if (result.status === 'checking') return '正在探测素材真实时长…';
+  if (result.status === 'invalid') return result.message ?? '素材校验失败。';
+  if (result.durationSec === null) return '静态图片 · 显示时长可自由设置，入点须为 0（最多允许 0.001s 舍入余量）';
+  return `素材真实时长 ${Number(result.durationSec!.toFixed(3))}s · 入出点有效`;
+}
+function retryMaterialProbes() {
+  mediaProbes.reset();
+  void mediaProbes.ensure(materialUrls.value);
+}
 
 const invalidClipIds = computed(() => {
   const ids = new Set<string>();
   if (!timeline.value) return ids;
+  for (const assessment of materialSummary.value.assessments) if (assessment.status === 'invalid') ids.add(assessment.clipId);
   for (const t of timeline.value.tracks) for (const c of t.clips) {
     const badNum = typeof c.in !== 'number' || typeof c.out !== 'number' || !Number.isFinite(c.in) || !Number.isFinite(c.out);
     const hasSource = typeof c.sourceUrl === 'string' && !!c.sourceUrl.trim();
@@ -259,6 +293,8 @@ const saveStatus = computed(() => {
 
 async function load(id: string | null) {
   const token = ++loadToken;
+  // 换节点/重载后旧的异步探测不能把结果写给新草稿；同一 URL 也重新取真实素材信息。
+  mediaProbes.reset();
   loadError.value = '';
   saveError.value = '';
   conflict.value = false;
@@ -419,6 +455,7 @@ async function splitAtPlayhead() {
 
 async function save() {
   if (!timeline.value || !props.nodeId || saving.value || validationError.value) return;
+  if (materialSummary.value.checking || materialSummary.value.errors.length > 0) return;
   if (!dirty.value) return;
   const nodeId = props.nodeId;
   // 保存期间若切换/重新载入节点，旧响应不能再写回新载入的草稿或改动其保存状态。
@@ -489,7 +526,10 @@ function onBeforeUnload(event: BeforeUnloadEvent) {
 }
 
 onMounted(() => window.addEventListener('beforeunload', onBeforeUnload));
-onBeforeUnmount(() => window.removeEventListener('beforeunload', onBeforeUnload));
+onBeforeUnmount(() => {
+  window.removeEventListener('beforeunload', onBeforeUnload);
+  mediaProbes.reset();
+});
 
 defineExpose({ unsavedState });
 </script>
@@ -543,6 +583,9 @@ p { margin: 0; }
 .volume input { flex: 1; width: 70px; min-width: 50px; padding: 0; accent-color: var(--accent); }
 .volume span { color: var(--text); width: 30px; text-align: right; }
 .clip-id { overflow-wrap: anywhere; }
+.material-line { line-height: 1.45; font-size: 11px; overflow-wrap: anywhere; }
+.material-line.valid { color: var(--ok); }
+.material-line.invalid { color: var(--err); }
 .empty { padding: 4px 0; }
 .footnote { line-height: 1.55; }
 .error-box { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px; border: 1px solid rgba(217, 85, 85, .55); border-radius: 8px; color: #ffb3b3; font-size: 12px; }
