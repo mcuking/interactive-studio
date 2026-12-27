@@ -39,10 +39,19 @@ export function sendMockVideo(rangeHeader: string | undefined, reply: FastifyRep
   } catch {
     return reply.code(404).send({ ok: false as const, error: 'Mock 视频素材不存在' });
   }
+  return sendMediaFile(MOCK_VIDEO_PATH, size, rangeHeader, reply, { cacheControl: 'public, max-age=3600' });
+}
+
+/** 发送已存在的本地媒体文件，支持单段 Range 与 HEAD（调用方负责读取大小/校验归属）。 */
+export function sendMediaFile(filePath: string, size: number, rangeHeader: string | undefined, reply: FastifyReply, opts: { cacheControl?: string; filename?: string } = {}) {
   reply
     .header('Accept-Ranges', 'bytes')
     .header('Content-Type', 'video/mp4')
-    .header('Cache-Control', 'public, max-age=3600');
+    .header('Cache-Control', opts.cacheControl ?? 'private, max-age=3600');
+  if (opts.filename) {
+    const ascii = opts.filename.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 100) || 'export.mp4';
+    reply.header('Content-Disposition', `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(opts.filename)}`);
+  }
   const range = parseByteRange(rangeHeader, size);
   if (range === 'invalid') {
     return reply
@@ -56,7 +65,7 @@ export function sendMockVideo(rangeHeader: string | undefined, reply: FastifyRep
       .code(206)
       .header('Content-Range', `bytes ${range.start}-${range.end}/${size}`)
       .header('Content-Length', String(range.end - range.start + 1))
-      .send(createReadStream(MOCK_VIDEO_PATH, { start: range.start, end: range.end }));
+      .send(createReadStream(filePath, { start: range.start, end: range.end }));
   }
-  return reply.header('Content-Length', String(size)).send(createReadStream(MOCK_VIDEO_PATH));
+  return reply.header('Content-Length', String(size)).send(createReadStream(filePath));
 }

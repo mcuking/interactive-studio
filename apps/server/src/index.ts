@@ -5,6 +5,7 @@ import { registerRoutes } from './routes.js';
 import { registerExecutor } from './executors.js';
 import { realExecutors } from './executors-real.js';
 import { USE_MOCK_LLM } from './llm.js';
+import { exportService } from './export-service.js';
 
 const app = Fastify({ logger: true });
 await app.register(cors, { origin: true });
@@ -21,6 +22,9 @@ if (USE_MOCK_LLM) {
 }
 
 registerRoutes(app);
+// 启动时恢复持久化的导出任务；关闭时终止活跃 FFmpeg 并等待半成品清理。
+exportService.start();
+app.addHook('onClose', async () => { exportService.shutdown(); await exportService.whenIdle(); });
 
 const port = Number(process.env.PORT ?? 3199);
 await app.listen({ port, host: '127.0.0.1' });

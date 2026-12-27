@@ -7,8 +7,9 @@ import Database from 'better-sqlite3';
 import { nanoid } from 'nanoid';
 import type {
   Project, Plan, Outline, Script, StoryNode, Asset, GenerationTask, Release, SaveData,
-  Timeline, PlayStats,
+  Timeline, PlayStats, ExportJob,
 } from '@interactive-studio/shared';
+import type { StoredExportJob } from './export-types.js';
 
 const db = new Database(process.env.DB_PATH || 'interactive-studio.db');
 db.pragma('journal_mode = WAL');
@@ -55,6 +56,11 @@ CREATE TABLE IF NOT EXISTS timelines (
 CREATE TABLE IF NOT EXISTS stats (
   release_id TEXT PRIMARY KEY, data TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS exports (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, status TEXT NOT NULL,
+  kind TEXT NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_exports_project ON exports(project_id, created_at);
 `);
 
 function get<T>(sql: string, ...args: unknown[]): T | null {
@@ -241,6 +247,28 @@ export const store = {
     if (!r) return null;
     const next = { ...r, status, reviewNotes: notes };
     db.prepare('UPDATE releases SET data = ? WHERE id = ?').run(JSON.stringify(next), id);
+    return next;
+  },
+
+  // Export（真实成片任务；artifactFile 为内部字段，API 层剥离）
+  insertExport(job: StoredExportJob): StoredExportJob {
+    db.prepare('INSERT INTO exports (id, project_id, status, kind, data, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(job.id, job.projectId, job.status, job.kind, JSON.stringify(job), job.createdAt);
+    return job;
+  },
+  getExport: (id: string) => get<StoredExportJob>('SELECT data FROM exports WHERE id = ?', id),
+  listExports(projectId: string): StoredExportJob[] {
+    return all<StoredExportJob>('SELECT data FROM exports WHERE project_id = ? ORDER BY created_at DESC, rowid DESC', projectId);
+  },
+  listRecoverableExports(): StoredExportJob[] {
+    return all<StoredExportJob>("SELECT data FROM exports WHERE status IN ('queued', 'running') ORDER BY created_at ASC, rowid ASC");
+  },
+  updateExport(id: string, patch: Partial<StoredExportJob>): StoredExportJob | null {
+    const cur = store.getExport(id);
+    if (!cur) return null;
+    const next = { ...cur, ...patch, id } as StoredExportJob;
+    db.prepare('UPDATE exports SET status = ?, data = ? WHERE id = ?')
+      .run(next.status, JSON.stringify(next), id);
     return next;
   },
 };

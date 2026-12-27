@@ -105,7 +105,7 @@ describe('normalizeTimelineTracks：服务端 EDL 校验', () => {
     expect(normalizeTimelineTracks({ tracks: tracks.slice(0, 32) }).ok).toBe(true);
   });
 
-  it('拒绝非法轨道字段、重复轨道 id 与多条视频轨', () => {
+  it('拒绝非法轨道字段与重复轨道 id，允许多条视频轨', () => {
     const raw = (track: unknown) => normalizeTimelineTracks({ tracks: [track] });
     expect(raw({ id: '', kind: 'video', muted: false, clips: [] }).ok).toBe(false);
     expect(raw({ id: '   ', kind: 'video', muted: false, clips: [] }).ok).toBe(false);
@@ -115,7 +115,9 @@ describe('normalizeTimelineTracks：服务端 EDL 校验', () => {
     expect(raw({ id: 'a', kind: 'video', muted: false, clips: 'bad' }).ok).toBe(false);
     expect(raw(null).ok).toBe(false);
     expect(normalizeTimelineTracks({ tracks: [video([]), { id: ' v ', kind: 'video', muted: false, clips: [] }] }).ok).toBe(false);
-    expect(normalizeTimelineTracks({ tracks: [video([]), { id: 'v2', kind: 'video', muted: false, clips: [] }] }).ok).toBe(false);
+    // 多条视频轨现在是有意的多轨编辑模型：第一条为主轨，其余作为叠加画中画素材。
+    const multi = normalizeTimelineTracks({ tracks: [video([]), { id: 'v2', kind: 'video', muted: false, clips: [] }] });
+    expect(multi.ok).toBe(true);
   });
 
   it('片段 id 在所有轨道中必须唯一', () => {

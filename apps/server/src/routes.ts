@@ -14,6 +14,7 @@ import { withStoryboardSnapshot } from './storyboard-snapshot.js';
 import { normalizeTimelineTracks, isPlayableTimeline, isVideoSource, MOCK_VIDEO_DURATION_SEC } from '@interactive-studio/shared';
 import { MOCK_VIDEO_URL, sendMockVideo } from './mock-media.js';
 import { validateSaveRequest } from './play-state.js';
+import { registerExportRoutes, enqueueReleaseExport } from './export-routes.js';
 import type { StoryNode, Asset, VariableDecl, Release, Timeline, Plan, TimelineTrack } from '@interactive-studio/shared';
 
 const ok = <T>(data: T) => ({ ok: true as const, data });
@@ -332,7 +333,11 @@ export function registerRoutes(app: FastifyInstance): void {
       reviewNotes: review.notes,
       timelines,
     });
-    if (review.status === 'approved') store.updateProject(id, { status: 'published' });
+    if (review.status === 'approved') {
+      store.updateProject(id, { status: 'published' });
+      // 审核通过后自动导出该 Release 的真实 MP4；导出失败仅记录在导出任务里，绝不影响发布。
+      enqueueReleaseExport(release, store.getProject(id) ?? project);
+    }
     return ok(release);
   });
 
@@ -453,6 +458,7 @@ export function registerRoutes(app: FastifyInstance): void {
 
   // 启动时恢复排队中的任务（进程重启不丢队列）
   void pump();
+  registerExportRoutes(app);
 }
 
 function submitStageTask(projectId: string, node: StoryNode, stage: string) {

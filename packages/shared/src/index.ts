@@ -203,6 +203,25 @@ export interface PlayStats {
 }
 
 // ---------- 剪辑器（§7）：编辑决策列表 EDL；浏览器按 EDL 原生预览 ----------
+/** 烧录字幕样式。字号以 720p 画布为基准，导出其他分辨率时等比缩放。 */
+export interface SubtitleStyle {
+  fontFamily?: string;
+  fontSize?: number;
+  color?: string;
+  outlineColor?: string;
+  outlineWidth?: number;
+  bold?: boolean;
+  italic?: boolean;
+  position?: 'top' | 'middle' | 'bottom';
+  align?: 'left' | 'center' | 'right';
+}
+/** 画中画/图片叠加布局，均为相对成片画布的百分比。 */
+export interface OverlayLayout {
+  widthPct?: number;
+  xPct?: number;
+  yPct?: number;
+  opacity?: number;
+}
 export interface TimelineClip {
   id: string;
   sourceUrl: string;            // 素材地址
@@ -210,12 +229,23 @@ export interface TimelineClip {
   out: number;                  // 素材内出点
   volume: number;               // 0-1
   transition?: 'cut' | 'fade' | 'dissolve';
+  /** 片段在成片时间轴上的起点（秒）；主视频轨忽略，由顺序自动排程。 */
+  startSec?: number;
+  /** 字幕文字，仅 subtitle 轨生效；换行即多行。 */
+  text?: string;
+  style?: SubtitleStyle;
+  layout?: OverlayLayout;
+  /** 外挂音频/画中画视频的淡入、淡出秒数；主视频轨由 transition 驱动。 */
+  fadeInSec?: number;
+  fadeOutSec?: number;
 }
 export interface TimelineTrack {
   id: string;
   kind: 'video' | 'image' | 'audio' | 'subtitle' | 'interaction';
   clips: TimelineClip[];
   muted: boolean;
+  name?: string;
+  locked?: boolean;
 }
 export interface Timeline {
   nodeId: string;
@@ -257,3 +287,4 @@ export type ApiResp<T> = ApiOk<T> | ApiErr;
 
 export * from './expr.js';
 export * from './timeline.js';
+export * from './exports.js';

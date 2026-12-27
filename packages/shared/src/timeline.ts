@@ -209,7 +209,8 @@ export function normalizeTimelineTracks(input: unknown): TracksValidation {
   const trackIds = new Set<string>();
   const clipIds = new Set<string>();
   const tracks: TimelineTrack[] = [];
-  let videoTracks = 0;
+  const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+  const isHex = (v: unknown): v is string => typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v);
   for (let ti = 0; ti < rawTracks.length; ti++) {
     const raw: unknown = rawTracks[ti];
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: `第 ${ti + 1} 条轨道格式无效` };
@@ -222,7 +223,6 @@ export function normalizeTimelineTracks(input: unknown): TracksValidation {
       return { ok: false, error: `轨道 ${trackId} 的类型无效` };
     }
     const kind = r.kind as TimelineTrack['kind'];
-    if (kind === 'video' && ++videoTracks > 1) return { ok: false, error: '当前仅支持预览一条视频轨' };
     if (typeof r.muted !== 'boolean') return { ok: false, error: `轨道 ${trackId} 的 muted 必须是布尔值` };
     if (!Array.isArray(r.clips)) return { ok: false, error: `轨道 ${trackId} 的 clips 必须是数组` };
     if (r.clips.length > 500) return { ok: false, error: `轨道 ${trackId} 的片段数量过多` };
@@ -236,24 +236,115 @@ export function normalizeTimelineTracks(input: unknown): TracksValidation {
       const clipId = c.id.trim();
       if (clipIds.has(clipId)) return { ok: false, error: `片段 id 重复：${clipId}` };
       clipIds.add(clipId);
-      if (typeof c.sourceUrl !== 'string' || !c.sourceUrl.trim()) return { ok: false, error: `${label}缺少素材地址` };
-      if (typeof c.in !== 'number' || !Number.isFinite(c.in) || c.in < 0) return { ok: false, error: `${label}的入点必须是不小于 0 的有限数字` };
-      if (typeof c.out !== 'number' || !Number.isFinite(c.out) || c.out <= c.in) return { ok: false, error: `${label}的出点必须大于入点` };
-      if (typeof c.volume !== 'number' || !Number.isFinite(c.volume) || c.volume < 0 || c.volume > 1) return { ok: false, error: `${label}的音量必须在 0 到 1 之间` };
+      const outClip: TimelineClip = { id: clipId, sourceUrl: '', in: 0, out: 0, volume: 0 };
+      if (c.text !== undefined) {
+        if (typeof c.text !== 'string' || c.text.length > 2000) return { ok: false, error: `${label}的字幕文字必须是不超过 2000 字的文本` };
+        if (kind === 'subtitle' && c.text.trim()) outClip.text = c.text;
+      }
+      if (typeof c.sourceUrl === 'string' && c.sourceUrl.trim()) {
+        outClip.sourceUrl = c.sourceUrl.trim();
+      } else if (!(kind === 'subtitle' && outClip.text)) {
+        return { ok: false, error: `${label}缺少素材地址` };
+      }
+      if (!isNum(c.in) || c.in < 0) return { ok: false, error: `${label}的入点必须是不小于 0 的有限数字` };
+      if (!isNum(c.out) || c.out <= c.in) return { ok: false, error: `${label}的出点必须大于入点` };
+      if (!isNum(c.volume) || c.volume < 0 || c.volume > 1) return { ok: false, error: `${label}的音量必须在 0 到 1 之间` };
       const transition = c.transition === undefined ? 'cut' : c.transition;
       if (typeof transition !== 'string' || !TIMELINE_TRANSITIONS.includes(transition as TimelineClip['transition'])) {
         return { ok: false, error: `${label}的转场类型无效` };
       }
-      clips.push({
-        id: clipId,
-        sourceUrl: c.sourceUrl.trim(),
-        in: c.in,
-        out: c.out,
-        volume: c.volume,
-        transition: transition as NonNullable<TimelineClip['transition']>,
-      });
+      outClip.in = c.in;
+      outClip.out = c.out;
+      outClip.volume = c.volume;
+      outClip.transition = transition as NonNullable<TimelineClip['transition']>;
+      if (c.startSec !== undefined) {
+        if (!isNum(c.startSec) || c.startSec < 0 || c.startSec > 86400) return { ok: false, error: `${label}的成片起点必须是不小于 0 的有限秒数` };
+        outClip.startSec = c.startSec;
+      }
+      if (c.fadeInSec !== undefined) {
+        if (!isNum(c.fadeInSec) || c.fadeInSec < 0 || c.fadeInSec > 3600) return { ok: false, error: `${label}的淡入时长无效` };
+        outClip.fadeInSec = c.fadeInSec;
+      }
+      if (c.fadeOutSec !== undefined) {
+        if (!isNum(c.fadeOutSec) || c.fadeOutSec < 0 || c.fadeOutSec > 3600) return { ok: false, error: `${label}的淡出时长无效` };
+        outClip.fadeOutSec = c.fadeOutSec;
+      }
+      if (c.style !== undefined) {
+        if (!c.style || typeof c.style !== 'object' || Array.isArray(c.style)) return { ok: false, error: `${label}的字幕样式无效` };
+        const st = c.style as Record<string, unknown>;
+        const style: NonNullable<TimelineClip['style']> = {};
+        if (st.fontFamily !== undefined) {
+          if (typeof st.fontFamily !== 'string' || !st.fontFamily.trim() || st.fontFamily.trim().length > 64 || !/^[\p{L}\p{N} _-]+$/u.test(st.fontFamily.trim())) return { ok: false, error: `${label}的字体名称无效` };
+          style.fontFamily = st.fontFamily.trim();
+        }
+        if (st.fontSize !== undefined) {
+          if (!isNum(st.fontSize) || st.fontSize < 16 || st.fontSize > 120) return { ok: false, error: `${label}的字号必须在 16 到 120 之间` };
+          style.fontSize = st.fontSize;
+        }
+        if (st.color !== undefined) {
+          if (!isHex(st.color)) return { ok: false, error: `${label}的文字颜色必须是 #RRGGBB` };
+          style.color = st.color.toUpperCase();
+        }
+        if (st.outlineColor !== undefined) {
+          if (!isHex(st.outlineColor)) return { ok: false, error: `${label}的描边颜色必须是 #RRGGBB` };
+          style.outlineColor = st.outlineColor.toUpperCase();
+        }
+        if (st.outlineWidth !== undefined) {
+          if (!isNum(st.outlineWidth) || st.outlineWidth < 0 || st.outlineWidth > 10) return { ok: false, error: `${label}的描边宽度必须在 0 到 10 之间` };
+          style.outlineWidth = st.outlineWidth;
+        }
+        if (st.bold !== undefined) {
+          if (typeof st.bold !== 'boolean') return { ok: false, error: `${label}的粗体设置必须是布尔值` };
+          style.bold = st.bold;
+        }
+        if (st.italic !== undefined) {
+          if (typeof st.italic !== 'boolean') return { ok: false, error: `${label}的斜体设置必须是布尔值` };
+          style.italic = st.italic;
+        }
+        if (st.position !== undefined) {
+          if (st.position !== 'top' && st.position !== 'middle' && st.position !== 'bottom') return { ok: false, error: `${label}的字幕位置无效` };
+          style.position = st.position;
+        }
+        if (st.align !== undefined) {
+          if (st.align !== 'left' && st.align !== 'center' && st.align !== 'right') return { ok: false, error: `${label}的字幕对齐方式无效` };
+          style.align = st.align;
+        }
+        outClip.style = style;
+      }
+      if (c.layout !== undefined) {
+        if (!c.layout || typeof c.layout !== 'object' || Array.isArray(c.layout)) return { ok: false, error: `${label}的叠加布局无效` };
+        const ly = c.layout as Record<string, unknown>;
+        const layout: NonNullable<TimelineClip['layout']> = {};
+        if (ly.widthPct !== undefined) {
+          if (!isNum(ly.widthPct) || ly.widthPct < 5 || ly.widthPct > 100) return { ok: false, error: `${label}的画面宽度百分比必须在 5 到 100 之间` };
+          layout.widthPct = ly.widthPct;
+        }
+        if (ly.xPct !== undefined) {
+          if (!isNum(ly.xPct) || ly.xPct < 0 || ly.xPct > 100) return { ok: false, error: `${label}的画面横向位置必须在 0 到 100 之间` };
+          layout.xPct = ly.xPct;
+        }
+        if (ly.yPct !== undefined) {
+          if (!isNum(ly.yPct) || ly.yPct < 0 || ly.yPct > 100) return { ok: false, error: `${label}的画面纵向位置必须在 0 到 100 之间` };
+          layout.yPct = ly.yPct;
+        }
+        if (ly.opacity !== undefined) {
+          if (!isNum(ly.opacity) || ly.opacity < 0 || ly.opacity > 1) return { ok: false, error: `${label}的画面不透明度必须在 0 到 1 之间` };
+          layout.opacity = ly.opacity;
+        }
+        outClip.layout = layout;
+      }
+      clips.push(outClip);
     }
-    tracks.push({ id: trackId, kind, muted: r.muted, clips });
+    const track: TimelineTrack = { id: trackId, kind, muted: r.muted, clips };
+    if (r.name !== undefined) {
+      if (typeof r.name !== 'string' || !r.name.trim() || r.name.trim().length > 80) return { ok: false, error: `轨道 ${trackId} 的名称无效` };
+      track.name = r.name.trim();
+    }
+    if (r.locked !== undefined) {
+      if (typeof r.locked !== 'boolean') return { ok: false, error: `轨道 ${trackId} 的 locked 必须是布尔值` };
+      track.locked = r.locked;
+    }
+    tracks.push(track);
   }
   return { ok: true, tracks };
 }
