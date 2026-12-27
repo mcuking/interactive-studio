@@ -333,12 +333,14 @@ export function registerRoutes(app: FastifyInstance): void {
       reviewNotes: review.notes,
       timelines,
     });
+    let autoExport: { jobId?: string; skipped?: string } = { skipped: 'not_approved' };
     if (review.status === 'approved') {
       store.updateProject(id, { status: 'published' });
       // 审核通过后自动导出该 Release 的真实 MP4；导出失败仅记录在导出任务里，绝不影响发布。
-      enqueueReleaseExport(release, store.getProject(id) ?? project);
+      autoExport = enqueueReleaseExport(release, store.getProject(id) ?? project);
     }
-    return ok(release);
+    // 仅随本次发布响应报告联动结果；不可变快照及发布记录本身不附加短命的任务状态。
+    return ok({ ...release, autoExport });
   });
 
   app.get('/api/projects/:id/releases', (req) => {

@@ -147,10 +147,17 @@ function onDeleted() {
 }
 async function publish() {
   try {
-    const r = await api.post<{ id: string; version: number; status: string; reviewNotes: string[] }>(`/projects/${projectId}/publish`);
+    const r = await api.post<{
+      id: string; version: number; status: string; reviewNotes: string[];
+      autoExport?: { jobId?: string; skipped?: string };
+    }>(`/projects/${projectId}/publish`);
     latestReleaseId.value = r.id;
     if (r.status === 'approved') {
-      alert(`已发布 v${r.version}（机审通过，快照不可变）`);
+      let exportStatus = '自动成片导出未入队，可在成片导出中手动提交。';
+      if (r.autoExport?.jobId) exportStatus = '已自动创建成片导出任务，可在成片导出中查看进度。';
+      else if (r.autoExport?.skipped === 'disabled') exportStatus = '当前已关闭发布后自动导出，可在成片导出中手动提交。';
+      else if (r.autoExport?.skipped && r.autoExport.skipped !== 'enqueue_failed') exportStatus = `自动成片导出未入队：${r.autoExport.skipped}`;
+      alert(`已发布 v${r.version}（机审通过，快照不可变）。\n${exportStatus}`);
     } else {
       alert(`发布未通过机审：\n${r.reviewNotes.join('\n') || '无具体原因'}`);
     }
