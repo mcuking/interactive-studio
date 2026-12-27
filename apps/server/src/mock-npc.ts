@@ -1,4 +1,4 @@
-/** Mock NPC 回应（M6）：规则式回应占位，真实环境由 LLM 网关接管 */
+/** Mock NPC 回应：规则式回应占位，真实环境由 LLM 网关接管 */
 export function mockNpcReply(
   message: string,
   npcName: string,

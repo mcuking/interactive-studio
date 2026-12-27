@@ -1,5 +1,5 @@
 /**
- * Mock 剧本流水线（方案 §2.1 六级流程的 ②③④⑤）：
+ * Mock 剧本流水线：策划案、大纲问题、大纲与剧情树的占位生成。
  * 真实环境换成 LLM + JSON Schema 约束输出；Mock 版用模板生成结构合法的内容，
  * 保证全链路（策划案→大纲→剧本→剧情树）可开发可测试。
  */
@@ -92,7 +92,7 @@ export function mockStoryNodes(projectId: string, idea: string, characterName: s
   branchA.options = [opt('揭开真相', ending1.id)];
   branchB.options = [opt('接受未知', ending2.id)];
 
-  // M4 示例：branchA 挂一个 QTE（手电快没电时限时点击）
+  // 示例：branchA 挂一个 QTE（手电快没电时限时点击）
   branchA.interactions = [{
     kind: 'qte', durationMs: 3000, prompt: '手电滑落！快捡起来！',
     onSuccess: ending1.id, onFail: ending2.id,

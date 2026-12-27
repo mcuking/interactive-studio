@@ -1,5 +1,5 @@
 /**
- * PromptAssembler：@引用注入协议的实现（方案 §3.2）
+ * PromptAssembler：@引用注入协议的实现。
  * 把 "@资产名" 展开为 描述文本 + 参考图，是视觉一致性的核心机制。
  */
 import type { Asset, ResolvedPrompt } from '@interactive-studio/shared';

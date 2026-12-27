@@ -1,6 +1,6 @@
 /**
  * LLM 真实剧本生成（对齐 mock-story.ts 的同函数签名，routes.ts 里按 USE_MOCK_LLM 分派）
- * 对应方案 §2.1：策划案 → 大纲 → 剧本，每步结构化输出 + 校验重试。
+ * 策划案 → 大纲 → 剧本，每步结构化输出 + 校验重试。
  */
 import { generateStructured } from './llm.js';
 import type { Plan, Outline, StoryNode, Dialogue, Effect } from '@interactive-studio/shared';

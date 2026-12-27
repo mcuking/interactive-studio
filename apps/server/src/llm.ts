@@ -1,5 +1,5 @@
 /**
- * LLM 网关（§2.3 LLM Gateway 的落地实现）
+ * LLM 网关：结构化输出、重试与 Mock 回退。
  * 职责：结构化输出（JSON Schema 约束）、失败重试、Mock 自动回退。
  * 未配置 LLM_API_KEY 时 USE_MOCK=true，所有调用方透明回退到 Mock 实现。
  */
@@ -39,7 +39,6 @@ async function chat(messages: ChatMessage[], responseFormat?: object): Promise<s
 
 /**
  * 结构化生成：JSON Schema 约束输出，解析失败自动重试（把错误反馈给模型修正）。
- * 对应方案 §2.3：结构化输出契约 + 自动重试。
  */
 export async function generateStructured<T>(params: {
   system: string;
@@ -66,7 +65,7 @@ export async function generateStructured<T>(params: {
       return JSON.parse(content) as T;
     } catch (e) {
       lastErr = e as Error;
-      // 把失败原因反馈给模型让它修正（方案 §2.3 校验失败自动重试）
+      // 把失败原因反馈给模型让它修正（校验失败自动重试）
       messages.push(
         { role: 'assistant', content: '(输出格式有误)' },
         { role: 'user', content: `上次输出无法解析：${(e as Error).message}。请严格按 JSON Schema 重新输出，不要输出多余文字。` },

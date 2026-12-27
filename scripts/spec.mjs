@@ -366,8 +366,8 @@ function main() {
   const { errors: relationErrors, byId } = checkRecords(records, new Map());
   errors.push(...relationErrors);
   const expected = renderIndex(byId);
-  // Record docs plus the human entry points. Template links are validated too; templates are not records.
-  const docs = [path.join(ROOT, 'AGENTS.md'), path.join(ROOT, 'README.md'), ...listMarkdown(path.join(ROOT, 'docs')), ...listMarkdown(SPEC_DIR).filter((file) => file !== INDEX_PATH)].sort();
+  // Scan the human entry points and spec docs for local links. Template links are validated too; templates are not records.
+  const docs = [path.join(ROOT, 'AGENTS.md'), path.join(ROOT, 'README.md'), ...listMarkdown(SPEC_DIR).filter((file) => file !== INDEX_PATH)].sort();
   errors.push(...validateLinks(docs));
   if (!write) {
     if (!fs.existsSync(INDEX_PATH)) errors.push('spec/INDEX.md is missing; run npm run spec:index');

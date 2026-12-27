@@ -1,6 +1,6 @@
 /**
  * 共享类型契约：剧情树 / 资产 / 生成任务 / 播放器
- * 前后端共用，保持与 docs/tech-design.md §2.2、§3.1、§4.2 一致
+ * 前后端共用；字段类型以此文件、源码与测试为准，行为边界见 README、架构蓝图与现行 SPEC。
  */
 
 // ---------- 项目 ----------
@@ -10,7 +10,7 @@ export interface Project {
   idea: string;                 // 一句话创意
   aspect: '16:9' | '9:16';
   style: string;                // 全局画风 token
-  variables: VariableDecl[];    // 游戏变量声明（M4）
+  variables: VariableDecl[];    // 游戏变量声明
   status: 'draft' | 'published';
   createdAt: number;
   updatedAt: number;
@@ -51,7 +51,7 @@ export interface Dialogue {
 export type { Effect } from './expr.js';
 import type { Effect } from './expr.js';
 
-// ---------- 互动组件（§6.1）：叠加在节点上的可序列化组件，播放器运行时解释执行 ----------
+// ---------- 互动组件：叠加在节点上的可序列化组件，播放器运行时解释执行 ----------
 export interface QTEInteraction {
   kind: 'qte';
   durationMs: number;           // 限时
@@ -103,7 +103,7 @@ export interface StoryNode {
   isEnding: boolean;
   position: { x: number; y: number };
   status: NodeStatus;
-  interactions: Interaction[];  // 互动组件列表（M4）
+  interactions: Interaction[];  // 互动组件列表
   // 分镜产物
   shotScript: Shot[] | null;
   storyboardUrl: string | null; // 示意图
@@ -139,7 +139,7 @@ export interface Asset {
   extraNotes: string;
 }
 
-// ---------- 生成任务（统一抽象，§4.2） ----------
+// ---------- 生成任务（统一抽象） ----------
 export type TaskKind = 'text' | 'image' | 'video' | 'tts' | 'bgm' | 'subtitle';
 export type TaskStatus = 'queued' | 'running' | 'success' | 'failed' | 'cancelled';
 
@@ -168,13 +168,13 @@ export interface GenerationTask {
   finishedAt?: number;
 }
 
-// ---------- Prompt 装配结果（§3.2） ----------
+// ---------- Prompt 装配结果 ----------
 export interface ResolvedPrompt {
   text: string;
   referenceImages: string[];
 }
 
-// ---------- 发布快照（§10.1）：发布后不可变，播放器只读 Release ----------
+// ---------- 发布快照：发布后不可变，播放器只读 Release ----------
 export type ReleaseStatus = 'reviewing' | 'approved' | 'rejected';
 
 export interface Release {
@@ -187,14 +187,14 @@ export interface Release {
   nodes: StoryNode[];
   entryNodeId: string;
   variables: VariableDecl[];
-  status: ReleaseStatus;        // 审核状态（§10.1 机审+人审）
+  status: ReleaseStatus;        // 审核状态
   reviewNotes: string[];        // 机审判定理由
   /** 发布时冻结的各节点时间轴 EDL（旧快照没有该字段，播放器按旧素材回退）。 */
   timelines?: Record<string, Timeline>;
   createdAt: number;
 }
 
-// ---------- 播放统计（§10.2 创作者数据） ----------
+// ---------- 播放统计（创作者数据） ----------
 export interface PlayStats {
   releaseId: string;
   plays: number;                          // 播放量
@@ -202,7 +202,7 @@ export interface PlayStats {
   optionCounts: Record<string, number>;   // optionId → 被选次数（分支选择分布）
 }
 
-// ---------- 剪辑器（§7）：编辑决策列表 EDL；浏览器按 EDL 原生预览 ----------
+// ---------- 剪辑器：编辑决策列表 EDL；浏览器按 EDL 原生预览 ----------
 /** 烧录字幕样式。字号以 720p 画布为基准，导出其他分辨率时等比缩放。 */
 export interface SubtitleStyle {
   fontFamily?: string;
@@ -257,7 +257,7 @@ export interface Timeline {
   version?: number;
 }
 
-// ---------- 自由对话（M6） ----------
+// ---------- 自由对话 ----------
 export interface FreeDialogConfig {
   npcAssetId: string;
   systemPrompt: string;

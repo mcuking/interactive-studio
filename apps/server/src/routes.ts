@@ -305,7 +305,7 @@ export function registerRoutes(app: FastifyInstance): void {
     return ok({ nodes: playable, entryNodeId: start.id, timelines });
   });
 
-  // ---------- 发布快照（§10.1） ----------
+  // ---------- 发布快照 ----------
   app.post('/api/projects/:id/publish', (req) => {
     const { id } = req.params as { id: string };
     const project = store.getProject(id);
@@ -354,7 +354,7 @@ export function registerRoutes(app: FastifyInstance): void {
     return r ? ok({ release: r }) : err('Release 不存在');
   });
 
-  // ---------- 存档（断点续播，§8.2） ----------
+  // ---------- 存档（断点续播） ----------
   app.post('/api/releases/:id/saves', (req) => {
     const { id } = req.params as { id: string };
     if (!store.getRelease(id)) return err('Release 不存在');
@@ -377,13 +377,13 @@ export function registerRoutes(app: FastifyInstance): void {
     return p ? ok(p) : err('项目不存在');
   });
 
-  // ---------- 信息流（§10.2）：所有已上架作品 ----------
+  // ---------- 信息流：所有已上架作品 ----------
   app.get('/api/feed', () => ok(store.listPublishedReleases().map(r => ({
     id: r.id, projectId: r.projectId, title: r.title, synopsis: r.synopsis,
     coverUrl: r.coverUrl, version: r.version, createdAt: r.createdAt,
   }))));
 
-  // ---------- 播放统计上报（§10.2） ----------
+  // ---------- 播放统计上报 ----------
   app.post('/api/releases/:id/stats', (req) => {
     const { id } = req.params as { id: string };
     const body = req.body as { play?: boolean; completion?: boolean; optionId?: string };
@@ -394,7 +394,7 @@ export function registerRoutes(app: FastifyInstance): void {
     return s ? ok(s) : err('暂无统计');
   });
 
-  // ---------- 剪辑器时间轴（§7 EDL） ----------
+  // ---------- 剪辑器时间轴（EDL） ----------
   app.get('/api/nodes/:nodeId/timeline', (req) => {
     const { nodeId } = req.params as { nodeId: string };
     const t = store.getTimeline(nodeId);
@@ -450,7 +450,7 @@ export function registerRoutes(app: FastifyInstance): void {
     return ok(saved.timeline);
   });
 
-  // ---------- 自由对话（M6，Mock LLM NPC） ----------
+  // ---------- 自由对话（Mock LLM NPC） ----------
   app.post('/api/dialog/:nodeId/chat', async (req) => {
     const { nodeId } = req.params as { nodeId: string };
     const { message, history, npcAssetId, systemPrompt } = req.body as {
@@ -466,7 +466,7 @@ export function registerRoutes(app: FastifyInstance): void {
     if (USE_MOCK_LLM) {
       reply = mockNpcReply(message, npc.name, npc.description, systemPrompt, history.length);
     } else {
-      // 真实 LLM：人设 + 场景上下文 + 对话历史（方案 §6.3）
+      // 真实 LLM：人设 + 场景上下文 + 对话历史
       const sceneCtx = `当前场景：${node.title}。${node.sceneDesc}`;
       const sys = `${systemPrompt}\n\n你是 ${npc.name}：${npc.description}\n${sceneCtx}\n以角色身份回应，不要跳出角色，不要暴露你是 AI。`;
       try {

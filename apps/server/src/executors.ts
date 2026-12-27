@@ -1,5 +1,5 @@
 /**
- * Executor 接口与 Mock 实现（方案 §4：一切生成皆任务，executor 插件化）。
+ * Executor 接口与 Mock 实现：一切生成皆任务，executor 插件化。
  * 接真实模型时新写一个 executor 注册进 registry 即可，队列/计费/重试不变。
  */
 import type { GenerationTask, Shot } from '@interactive-studio/shared';

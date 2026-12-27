@@ -1,6 +1,6 @@
 /**
- * 剧情树图算法：环路检测 / 可达性 / 结局校验（§2.2 DAG 约束）
- * + 互动组件校验（§6：QTE 跳转、条件表达式变量声明）
+ * 剧情树图算法：环路检测 / 可达性 / 结局校验（DAG 约束）
+ * + 互动组件校验：QTE 跳转、条件表达式变量声明
  */
 import type { StoryNode, VariableDecl } from '@interactive-studio/shared';
 import { evalExpr } from '@interactive-studio/shared';

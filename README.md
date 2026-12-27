@@ -31,9 +31,9 @@ npm run dev        # server :3199 + web :5199，仅用于本地开发
 
 ## 当前能力
 
-- **策划与内容生成**：没有 `LLM_API_KEY` 时默认 Mock；配置后使用 OpenAI 兼容 Chat Completions。平台策划、大纲／问题、剧情树和 NPC 对话等 `routes.ts` 路径在调用异常时回退 Mock，不能推广到图像／视频生成。运行时主要依赖 `JSON.parse` 与类型断言；请求中的 `json_schema`／`strict` 不等于独立响应验证。`@引用` 由 PromptAssembler 拼装进任务输入。
+- **策划与内容生成**：没有 `LLM_API_KEY` 时默认 Mock；配置后使用 OpenAI 兼容 Chat Completions。内容流程为策划案（三选一）→ 大纲问题与回答 → 大纲 → 剧本／剧情树；平台策划、大纲／问题、剧本生成和 NPC 对话等 `routes.ts` 路径在调用异常时回退 Mock，不能推广到图像／视频生成。运行时主要依赖 `JSON.parse` 与类型断言；请求中的 `json_schema`／`strict` 不等于独立响应验证。`@资产名` 由 PromptAssembler 展开为描述文本与参考图（`primaryImageId` 或首张定稿图）后写入任务输入，未命中的引用保留原文。
 - **资产、剧情树与生成队列**：角色、场景、道具卡片与多定稿图；节点编辑、分支连线、环路检测和可达性校验。`GenerationTask` 持久保存于 SQLite，`submitTask` 按 `kind` 选择已注册真实 executor（否则使用草稿默认 Mock），解析 prompt／参考图并按选定 executor 估成本；重试创建新 task 并重新估算，成功时重算实际估算值，不是供应商账单。真实图／视频失败绝不自动降级 Mock；普通错误是否重试取决于 executor／错误对象，Kling 错误不自动重提。启动 `pump`、运行中状态与进程内退避定时器不能证明重启恢复或副作用不重复。
-- **互动与分支播放器**：QTE、条件分支表达式、变量与 effects；变量 HUD、选择路径记录、存档与继续播放由对应实现和测试约束。
+- **互动与分支播放器**：分支选项支持条件表达式与 effects，节点互动支持 QTE、`var-set` 与 `free-dialog`；播放器中的 `free-dialog` 离线只展示开场白与「结束对话」出口，不调用真实模型，`POST /api/dialog/:nodeId/chat` 目前是未接线的独立 LLM／Mock 路由。草稿试玩不写存档或统计；发布快照的存档绑定 release＋匿名 `playerKey` 存于本地 SQLite，保存节点路径、变量与播放位置，支持每 15 秒自动存档与「继续上次」。这不是登录态跨端同步，也没有 30 天清理或节点视频预加载。
 - **发布闭环**：规则机审为占位启发式，不是安全认证；`approved` 时冻结 Release 快照并把项目标为已发布，`rejected` 不更新为已发布。自动入队导出是独立副作用，受开关与入队校验约束；失败不回滚发布，发布成功也不代表成片成功。已发布作品信息流与播放／分支统计不是内容真实性或安全的证明。
 - **剪辑器**：节点级多轨 EDL（视频、图片、音频、字幕、互动）；片段入出点、音量、显式转场时长、字幕样式、画中画布局与淡入淡出。主视频轨可由浏览器原生播放器预览；多轨成片由服务端 FFmpeg 合成，互动轨仅保存，不参与合成或导出。
 - **编辑保护与素材校验**：Web 编辑器保存前通过 `/api/media/probe` 探测当前引用的主视频、额外视频、音频及图片素材并去重缓存；仍在探测、失败、缺少所需流、时长未知或入出点越界会阻止保存。静态图片的显示时长可设置，但入点须为 0（导出端保留 0.001 秒舍入余量）。API 的保存本身只校验 EDL 结构与版本锁，不做真实 probe，直接调用仍可保存越界 EDL。Web 时间轴保存带单调版本条件，409 保留当前草稿，只有用户明确确认后才重新载入服务器版本；不保证整项目离线合并或崩溃恢复。
@@ -58,6 +58,7 @@ npm run dev        # server :3199 + web :5199，仅用于本地开发
 - **真实 FFmpeg 终止与清理**：主动取消、超时、服务关闭、异常崩溃后的子进程退出、`.part.mp4` 与工作目录残留仍需受控真实回归，见 [IDEA-0001](spec/issues/ideas/IDEA-0001-real-ffmpeg-cancel-and-cleanup.md)。
 - **真实浏览器与多轨预览**：自动播放策略、实际解码、GUI 集成与多轨实时预览只能另行验证，见 [IDEA-0003](spec/issues/ideas/IDEA-0003-browser-e2e-and-multitrack-preview.md)。
 - **内容安全与画质**：机审规则是占位，不是生产审核模型；局部 FFmpeg 样本不证明多平台、长时压制、字体覆盖或供应商质量。
+- **早期方案中的未落地能力**：Agent 编排、TTS／BGM／ASR、完整互动库、账号跨端存档与 30 天清理、节点视频预加载、画风锁定／首尾帧等不是当前能力；未落地范围与历史原文入口见 [架构蓝图](spec/architecture/overview.md)。
 - **已知历史缺陷**：静帧误分类与探测清理问题的根因、修复和回归约束记于 [INC-0001](spec/issues/incidents/INC-0001-still-image-probe-misclassification.md)。
 
 ## 工程文档导航
@@ -66,5 +67,4 @@ npm run dev        # server :3199 + web :5199，仅用于本地开发
 - [spec/README.md](spec/README.md)：记录类型、状态、维护与校验方式；[spec/INDEX.md](spec/INDEX.md) 是确定性生成的正式记录目录，勿手改。
 - [SPEC-0001](spec/specs/SPEC-0001-video-editor.md)：剪辑与成片现行行为契约；相关回溯决定见 [架构蓝图](spec/architecture/overview.md) 与 [ADR 索引](spec/INDEX.md#adr)。
 - [VER-0001](spec/issues/verifications/VER-0001-editor-contract-and-regression.md)：本轮实际验证计划、结果与局限。
-- [技术方案](docs/tech-design.md)：早期产品蓝图与未采用候选，只作历史背景，不是当前能力或正式评审记录。
-- [旧视频编辑器文档入口](docs/video-editor.md)：保留旧路径的兼容入口，现行内容以 SPEC-0001 为准。
+- 早期全链路技术方案与旧编辑器文档已合并／清理，当前不再保留 `docs/` 副本；历史原文只从 Git 历史 `4b7c49a` 查阅，不作为现行规格或决定依据。
