@@ -5,9 +5,11 @@
 import type { Timeline, TimelineClip, TimelineTrack } from './index.js';
 
 export const TIMELINE_TRACK_KINDS: readonly TimelineTrack['kind'][] = ['video', 'image', 'audio', 'subtitle', 'interaction'];
-export const TIMELINE_TRANSITIONS: readonly TimelineClip['transition'][] = ['cut', 'fade', 'dissolve'];
+export const TIMELINE_TRANSITIONS: readonly TimelineClip['transition'][] = ['cut', 'fade', 'dissolve', 'wipe-left', 'wipe-right', 'slide-left', 'slide-right', 'push-left', 'push-right'];
 /** 淡入淡出 / 叠化的最大过渡时长（秒）；实际时长还受相邻片段时长的一半约束。 */
 export const MAX_TRANSITION_SEC = 0.5;
+/** 显式 transitionSec 的允许上限；未指定时沿用旧版 0.5 秒上限。 */
+export const MAX_EXPLICIT_TRANSITION_SEC = 10;
 /** Mock 离线素材的真实长度（apps/server/assets/mock-video.mp4）。 */
 export const MOCK_VIDEO_DURATION_SEC = 8;
 
@@ -30,7 +32,11 @@ export interface PlannedClip {
   /** 与前一段交叉叠化的重叠时长。 */
   dissolveIn: number;
   dissolveOut: number;
+  /** 与后一段重叠的转场类型（由后一段的 transition 决定）。 */
+  dissolveOutKind?: NonNullable<TimelineClip['transition']>;
   hidden: boolean;
+  /** 本片段实际生效的到场转场时长（黑场淡入、叠化或擦除/滑动重叠）。 */
+  transitionSec: number;
 }
 
 export interface TimelinePlan {
@@ -47,6 +53,10 @@ export interface ActiveClip {
   opacity: number;
   /** 0-1：片段音量 × 过渡包络；轨道隐藏时为 0。 */
   gain: number;
+  /** 到场转场的视觉类型（fade 透明度、wipe 擦除、slide 滑入、push 推入）。 */
+  visual: 'none' | 'fade' | 'wipe-left' | 'wipe-right' | 'slide-left' | 'slide-right' | 'push-left' | 'push-right';
+  /** 到场转场进度 0..1；非转场区间为 1。 */
+  transitionProgress: number;
 }
 
 /**
@@ -109,7 +119,12 @@ export function buildTimelinePlan(timeline: Pick<Timeline, 'tracks'> | null | un
     const duration = clip.out - clip.in;
     if (!Number.isFinite(duration) || duration <= 0) continue;
     const transition: NonNullable<TimelineClip['transition']> =
-      clip.transition === 'fade' || clip.transition === 'dissolve' ? clip.transition : 'cut';
+      TIMELINE_TRANSITIONS.includes(clip.transition) && clip.transition ? clip.transition : 'cut';
+    const requested = typeof clip.transitionSec === 'number' && Number.isFinite(clip.transitionSec)
+      ? Math.min(MAX_EXPLICIT_TRANSITION_SEC, Math.max(0, clip.transitionSec))
+      : MAX_TRANSITION_SEC;
+    const overlapping = transition !== 'cut' && transition !== 'fade';
+    const overlappingIn = transition === 'dissolve' || transition.startsWith('wipe-') || transition.startsWith('slide-') || transition.startsWith('push-');
     const index = planned.length;
     let start = cursor;
     let fadeIn = 0;
@@ -117,16 +132,17 @@ export function buildTimelinePlan(timeline: Pick<Timeline, 'tracks'> | null | un
     const prev = planned[index - 1];
     if (!prev) {
       // 首片段没有可叠化的对象；淡入效果仍生效。
-      fadeIn = transition === 'cut' ? 0 : Math.min(MAX_TRANSITION_SEC, duration / 2);
+      fadeIn = transition === 'cut' ? 0 : Math.min(requested, duration / 2);
       cursor = start + duration;
-    } else if (transition === 'dissolve') {
-      const overlap = Math.min(MAX_TRANSITION_SEC, duration / 2, prev.duration / 2);
+    } else if (overlappingIn) {
+      const overlap = Math.min(requested, duration / 2, prev.duration / 2);
       start = cursor - overlap;
       dissolveIn = overlap;
       prev.dissolveOut = overlap;
+      prev.dissolveOutKind = transition;
       cursor = start + duration;
     } else if (transition === 'fade') {
-      const fade = Math.min(MAX_TRANSITION_SEC, duration / 2, prev.duration / 2);
+      const fade = Math.min(requested, duration / 2, prev.duration / 2);
       fadeIn = fade;
       prev.fadeOut = fade;
       cursor = start + duration;
@@ -150,6 +166,7 @@ export function buildTimelinePlan(timeline: Pick<Timeline, 'tracks'> | null | un
       dissolveIn,
       dissolveOut: 0,
       hidden: Boolean(track.muted),
+      transitionSec: transition === 'cut' ? 0 : Math.max(fadeIn, dissolveIn),
     });
   }
   return { clips: planned, duration: cursor, muted: Boolean(track.muted) };
@@ -176,18 +193,33 @@ export function activeClipsAt(plan: TimelinePlan, time: number): ActiveClip[] {
       const remaining = clip.timelineEnd - t;
       if (remaining < clip.fadeOut) opacity = Math.min(opacity, Math.max(0, remaining) / clip.fadeOut);
     }
-    if (clip.dissolveIn > 0 && local < clip.dissolveIn) opacity = Math.min(opacity, local / clip.dissolveIn);
-    if (clip.dissolveOut > 0) {
+    if (clip.dissolveIn > 0 && clip.transition === 'dissolve' && local < clip.dissolveIn) opacity = Math.min(opacity, local / clip.dissolveIn);
+    if (clip.dissolveOut > 0 && (clip.dissolveOutKind ?? 'dissolve') === 'dissolve') {
       const remaining = clip.timelineEnd - t;
       if (remaining < clip.dissolveOut) opacity = Math.min(opacity, Math.max(0, remaining) / clip.dissolveOut);
     }
     if (clip.hidden) opacity = 0;
     const opacityRounded = Math.round(Math.min(1, Math.max(0, opacity)) * 1e6) / 1e6;
+    const transitioningIn = !clip.hidden && local < clip.dissolveIn || (!clip.hidden && local < clip.fadeIn);
+    let visual: ActiveClip['visual'] = 'none';
+    let transitionProgress = 1;
+    if (!clip.hidden && clip.dissolveIn > 0 && local < clip.dissolveIn) {
+      visual = clip.transition === 'dissolve' ? 'fade' : clip.transition as ActiveClip['visual'];
+      transitionProgress = local / clip.dissolveIn;
+    } else if (!clip.hidden && clip.fadeIn > 0 && local < clip.fadeIn) {
+      visual = 'fade';
+      transitionProgress = local / clip.fadeIn;
+    } else if (!clip.hidden && (clip.transition.startsWith('wipe-') || clip.transition.startsWith('slide-') || clip.transition.startsWith('push-')) && local < clip.dissolveIn) {
+      visual = clip.transition as ActiveClip['visual'];
+      transitionProgress = local / clip.dissolveIn;
+    }
     active.push({
       clip,
       sourceTime: Math.min(clip.out, clip.in + local),
       opacity: opacityRounded,
       gain: Math.round(clip.volume * opacityRounded * 1e6) / 1e6,
+      visual: transitioningIn ? visual : 'none',
+      transitionProgress: transitioningIn ? Math.min(1, Math.max(0, transitionProgress)) : 1,
     });
   }
   return active;
@@ -257,6 +289,10 @@ export function normalizeTimelineTracks(input: unknown): TracksValidation {
       outClip.out = c.out;
       outClip.volume = c.volume;
       outClip.transition = transition as NonNullable<TimelineClip['transition']>;
+      if (c.transitionSec !== undefined) {
+        if (!isNum(c.transitionSec) || c.transitionSec < 0 || c.transitionSec > MAX_EXPLICIT_TRANSITION_SEC) return { ok: false, error: `${label}的转场时长无效` };
+        outClip.transitionSec = c.transitionSec;
+      }
       if (c.startSec !== undefined) {
         if (!isNum(c.startSec) || c.startSec < 0 || c.startSec > 86400) return { ok: false, error: `${label}的成片起点必须是不小于 0 的有限秒数` };
         outClip.startSec = c.startSec;

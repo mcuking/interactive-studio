@@ -228,7 +228,9 @@ export interface TimelineClip {
   in: number;                   // 素材内入点（秒）
   out: number;                  // 素材内出点
   volume: number;               // 0-1
-  transition?: 'cut' | 'fade' | 'dissolve';
+  transition?: 'cut' | 'fade' | 'dissolve' | 'wipe-left' | 'wipe-right' | 'slide-left' | 'slide-right' | 'push-left' | 'push-right';
+  /** 转场期望时长（秒）；仅对到场的非 cut 转场生效，实际时长受相邻片段时长一半约束。 */
+  transitionSec?: number;
   /** 片段在成片时间轴上的起点（秒）；主视频轨忽略，由顺序自动排程。 */
   startSec?: number;
   /** 字幕文字，仅 subtitle 轨生效；换行即多行。 */
@@ -251,6 +253,8 @@ export interface Timeline {
   nodeId: string;
   tracks: TimelineTrack[];
   updatedAt: number;
+  /** 服务端保存时生成的单调乐观锁版本；旧草稿缺省。 */
+  version?: number;
 }
 
 // ---------- 自由对话（M6） ----------
