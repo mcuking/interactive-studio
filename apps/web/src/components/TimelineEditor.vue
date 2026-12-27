@@ -16,7 +16,7 @@
         <button class="sm" data-testid="timeline-save" :disabled="!timeline || !dirty || saving || !!validationError" @click="save">保存时间轴</button>
       </div>
     </div>
-    <p class="muted">编辑决策列表（EDL）：浏览器实时拼播当前可播放的主视频轨（cut / fade / dissolve）；服务端成片导出还会合成多轨画面、字幕、配乐与转场。</p>
+    <p class="muted">编辑决策列表（EDL）：浏览器实时拼播主视频轨（cut / fade / dissolve 与 wipe / slide / push 方向预览）；服务端成片导出还会合成多轨画面、字幕、配乐、混音与转场。</p>
 
     <div v-if="loadError" class="error-box" role="alert">
       <span>{{ loadError }}</span>
@@ -113,7 +113,7 @@
           <p v-if="!timeline.tracks.length" class="muted empty">还没有轨道。可添加仅记录的音频/字幕轨；主视频轨可重新打开节点载入。</p>
         </div>
       </fieldset>
-      <p class="muted footnote">浏览器实时预览目前仅播放主视频轨的 cut / fade / dissolve；显式擦除、滑动、推移及图片、配乐、字幕、混合布局仅保存为 EDL，并在服务端 FFmpeg 成片中合成。互动轨当前仅保存决策数据。转场与音量不会写回源视频。</p>
+      <p class="muted footnote">浏览器实时预览播放主视频轨的 cut / fade / dissolve，以及 wipe / slide / push 的入场方向效果，并按决策列表应用音量与音频淡变；图片、额外视频轨、配乐、字幕与混合布局仅保存为 EDL，并在服务端 FFmpeg 成片中合成。浏览器把 slide 与 push 预览为相同的平移，成片中的 push 使用 FFmpeg slide 兼容渲染；最终限幅、编码与准确成片时长以服务端导出为准。互动轨当前仅保存决策数据，转场与音量不会写回源视频。</p>
     </template>
   </div>
 </template>
