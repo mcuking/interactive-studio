@@ -5,7 +5,14 @@
       <div class="head-actions">
         <button class="ghost sm" :disabled="!timeline || saving || (timeline.tracks.length >= 32)" @click="addTrack('audio')">+ 音轨</button>
         <button class="ghost sm" :disabled="!timeline || saving || (timeline.tracks.length >= 32)" @click="addTrack('subtitle')">+ 字幕轨</button>
-        <button v-if="conflict" class="ghost sm" data-testid="timeline-reload" :disabled="saving" @click="load(props.nodeId)">重新载入服务器版本</button>
+        <template v-if="conflict">
+          <button v-if="!confirmReload" class="ghost sm" data-testid="timeline-reload" :disabled="saving" @click="confirmReload = true">重新载入服务器版本</button>
+          <template v-else>
+            <span class="err-text">重新载入会丢弃本页未保存的修改。</span>
+            <button class="ghost sm danger-text" data-testid="timeline-confirm-reload" :disabled="saving" @click="reloadServerVersion">确认放弃修改并载入</button>
+            <button class="ghost sm" data-testid="timeline-cancel-reload" :disabled="saving" @click="confirmReload = false">取消</button>
+          </template>
+        </template>
         <button class="sm" data-testid="timeline-save" :disabled="!timeline || !dirty || saving || !!validationError" @click="save">保存时间轴</button>
       </div>
     </div>
@@ -91,13 +98,13 @@
                       <option value="push-right">推移 · push-right</option>
                     </select>
                   </label>
-                  <label v-if="clip.transition !== 'cut'" title="留空使用默认 0.5 秒；范围 0–10 秒">效果时长 <input v-model.number="clip.transitionSec" data-field="transitionSec" type="number" step="0.1" min="0" max="10" placeholder="默认 0.5" /></label>
+                  <label v-if="clip.transition !== 'cut'" title="留空使用默认 0.5 秒；范围 0–10 秒">效果时长 <input :value="clip.transitionSec ?? ''" data-field="transitionSec" type="number" step="0.1" min="0" max="10" placeholder="默认 0.5" @input="setOptionalNumber(clip, 'transitionSec', $event)" /></label>
                   <span class="muted clip-id mono">{{ clip.id }}</span>
                 </div>
                 <div class="clip-row second">
-                  <label title="片段在成片时间轴上的开始位置；留空表示 0">开始时间 <input v-model.number="clip.startSec" data-field="startSec" type="number" step="0.1" min="0" placeholder="0" /></label>
-                  <label>淡入 <input v-model.number="clip.fadeInSec" data-field="fadeInSec" type="number" step="0.1" min="0" placeholder="0" /></label>
-                  <label>淡出 <input v-model.number="clip.fadeOutSec" data-field="fadeOutSec" type="number" step="0.1" min="0" placeholder="0" /></label>
+                  <label title="片段在成片时间轴上的开始位置；留空表示 0">开始时间 <input :value="clip.startSec ?? ''" data-field="startSec" type="number" step="0.1" min="0" placeholder="0" @input="setOptionalNumber(clip, 'startSec', $event)" /></label>
+                  <label>淡入 <input :value="clip.fadeInSec ?? ''" data-field="fadeInSec" type="number" step="0.1" min="0" placeholder="0" @input="setOptionalNumber(clip, 'fadeInSec', $event)" /></label>
+                  <label>淡出 <input :value="clip.fadeOutSec ?? ''" data-field="fadeOutSec" type="number" step="0.1" min="0" placeholder="0" @input="setOptionalNumber(clip, 'fadeOutSec', $event)" /></label>
                 </div>
               </div>
               <p v-if="!track.clips.length" class="muted empty">空轨道</p>
@@ -113,9 +120,12 @@
 
 <script setup lang="ts">
 import { computed, nextTick, ref, toRaw, watch } from 'vue';
-import { api, ApiError } from '../api';
+import { api } from '../api';
 import { nanoid } from '../utils';
 import TimelinePlayer from './TimelinePlayer.vue';
+import {
+  assignOptionalNumber, createSaveSnapshot, reduceSaveFailure, reduceSaveSuccess, saveRequestBody, timelineVersion,
+} from '../timeline-save';
 import {
   activeClipsAt, buildTimelinePlan, isVideoSource, MOCK_VIDEO_DURATION_SEC, normalizeTimelineTracks, TIMELINE_TRANSITIONS,
   type Timeline, type TimelineClip, type TimelineTrack,
@@ -136,6 +146,7 @@ const loadError = ref('');
 const saving = ref(false);
 const saveError = ref('');
 const conflict = ref(false);
+const confirmReload = ref(false);
 const notice = ref('');
 const dirty = ref(false);
 const editRevision = ref(0);
@@ -181,6 +192,11 @@ watch(() => props.videoUrl, url => {
 });
 
 function errorText(e: unknown): string { return e instanceof Error ? e.message : String(e); }
+/** 选填时间字段清空时删除属性，交给 shared 使用默认值；required 的入出点/音量不接受空值。 */
+function setOptionalNumber(clip: TimelineClip, key: 'transitionSec' | 'startSec' | 'fadeInSec' | 'fadeOutSec', event: Event) {
+  if (saving.value) return;
+  assignOptionalNumber(clip, key, (event.target as HTMLInputElement).value);
+}
 function roundSec(n: number): number { return Math.round(n * 100) / 100; }
 function formatTime(seconds: number): string {
   const safe = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
@@ -245,6 +261,7 @@ async function load(id: string | null) {
   loadError.value = '';
   saveError.value = '';
   conflict.value = false;
+  confirmReload.value = false;
   notice.value = '';
   dirty.value = false;
   saving.value = false;
@@ -259,6 +276,7 @@ async function load(id: string | null) {
     if (token !== loadToken || props.nodeId !== id) return;
     hydrating = true;
     timeline.value = structuredClone(data);
+    timeline.value.version = timelineVersion(data.version);
     await nextTick();
     hydrating = false;
     dirty.value = false;
@@ -273,6 +291,11 @@ async function load(id: string | null) {
 
 function onTime(t: number) { if (Number.isFinite(t)) previewTime.value = t; }
 function onDuration() { /* 时长由响应式 plan 计算，播放器负责上报自己的时长变化。 */ }
+function reloadServerVersion() {
+  if (saving.value) return;
+  confirmReload.value = false;
+  void load(props.nodeId);
+}
 
 function newClip(track: TimelineTrack): TimelineClip {
   const previous = track.kind === 'video' ? timeline.value?.tracks.find(t => t.kind === 'video')?.clips.at(-1)?.sourceUrl : undefined;
@@ -405,34 +428,50 @@ async function save() {
   saving.value = true;
   const revisionAtSend = editRevision.value;
   // tracks 被 Vue 深度代理，structuredClone 不认识 Proxy；先取原始对象再生成保存快照。
-  const snapshot = structuredClone(toRaw(timeline.value.tracks));
+  const saveSnapshot = createSaveSnapshot({
+    nodeId,
+    loadToken: loadTokenAtSend,
+    revision: revisionAtSend,
+    version: timeline.value.version,
+    tracks: toRaw(timeline.value.tracks),
+  });
+  if (!saveSnapshot) { saving.value = false; return; }
   try {
-    const updated = await api.put<Timeline>(`/nodes/${nodeId}/timeline`, { tracks: snapshot });
-    if (props.nodeId !== nodeId || !timeline.value || loadToken !== loadTokenAtSend) return;
-    // 保存期间又发生编辑（如素材 watcher 追加片段）时，不能用旧响应覆盖较新的本地草稿。
-    if (editRevision.value !== revisionAtSend) {
+    const updated = await api.put<Timeline>(`/nodes/${nodeId}/timeline`, saveRequestBody(saveSnapshot));
+    if (!timeline.value) return;
+    const outcome = reduceSaveSuccess(saveSnapshot, {
+      nodeId: props.nodeId, loadToken, revision: editRevision.value,
+    }, updated);
+    if (outcome.kind === 'stale-response') return;
+    if (outcome.kind === 'conflict') { saveError.value = outcome.message; return; }
+    if (outcome.kind === 'saved-while-edited') {
       // 服务器已接受旧快照并生成新版本；保留本地较新的轨道，但推进版本，避免下次保存误报自我冲突。
       hydrating = true;
-      try { timeline.value.version = updated.version; } finally { hydrating = false; }
+      try { timeline.value.version = outcome.version; } finally { hydrating = false; }
+      dirty.value = true;
       savedAt.value = Date.now();
       notice.value = '较早版本已保存，但保存期间又有新修改；当前草稿仍标为未保存，请再次保存。';
       return;
     }
-    hydrating = true;
-    try {
-      timeline.value = structuredClone(updated);
-      await nextTick();
-    } finally { hydrating = false; }
-    if (selectedClipId.value && !updated.tracks.some(t => t.clips.some(c => c.id === selectedClipId.value))) selectedClipId.value = null;
-    dirty.value = false;
-    savedAt.value = Date.now();
-    notice.value = '时间轴已保存。草稿试玩将使用这份 EDL；已发布快照不会改变。';
+    if (outcome.kind === 'saved') {
+      hydrating = true;
+      try {
+        timeline.value = outcome.timeline;
+        await nextTick();
+      } finally { hydrating = false; }
+      if (selectedClipId.value && !outcome.timeline.tracks.some(t => t.clips.some(c => c.id === selectedClipId.value))) selectedClipId.value = null;
+      dirty.value = false;
+      savedAt.value = Date.now();
+      notice.value = '时间轴已保存。草稿试玩将使用这份 EDL；已发布快照不会改变。';
+    }
   } catch (e) {
     if (props.nodeId === nodeId && loadToken === loadTokenAtSend) {
-      if (e instanceof ApiError && e.status === 409) {
+      const outcome = reduceSaveFailure(e);
+      if (outcome.kind === 'conflict') {
         conflict.value = true;
-        saveError.value = `${errorText(e)} 当前草稿仍保留在本页，可复制需要的内容后重新载入。`;
-      } else saveError.value = `保存失败：${errorText(e)}`;
+        confirmReload.value = false;
+        saveError.value = outcome.message;
+      } else if (outcome.kind === 'error') saveError.value = outcome.message;
     }
   } finally {
     if (props.nodeId === nodeId && loadToken === loadTokenAtSend) saving.value = false;
