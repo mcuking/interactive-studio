@@ -15,7 +15,9 @@
     "typecheck": "npm run typecheck -w apps/server && npm run typecheck -w apps/web",
     "test": "npm run test:server && npm run test:web",
     "test:server": "npm run test -w apps/server",
-    "test:web": "npm run test -w apps/web"
+    "test:web": "npm run test -w apps/web",
+    "spec:index": "node scripts/spec.mjs --write",
+    "spec:check": "node scripts/spec.mjs --check"
   },
   "engines": {
     "node": ">=20"
