@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { EXPORT_QUALITY_PRESETS, buildTimelinePlan, normalizeTimelineTracks } from '@interactive-studio/shared';
 import { resolveExportQuality, publicExportJob, publicErrorSummary } from './export-service.js';
-import { overlayGeometry, writeAssSubtitle } from './render.js';
+import { overlayGeometry, writeAssSubtitle, xfadeEffectFor } from './render.js';
 import { probeMediaFile } from './media.js';
 import type { StoredExportJob } from './export-types.js';
 
@@ -76,6 +76,22 @@ describe('时间轴契约：显式淡入淡出与排程过渡独立', () => {
     expect(plan.clips[1]).not.toHaveProperty('fadeInSec');
     expect(tracks.tracks[0]!.clips[0]).toMatchObject({ fadeInSec: 0.4 });
     expect(tracks.tracks[0]!.clips[1]).toMatchObject({ fadeOutSec: 0.2 });
+  });
+});
+
+describe('xfade 转场兼容映射', () => {
+  it('push 不输出 ffmpeg-static 不识别的选项，而是使用同向滑动', () => {
+    expect(xfadeEffectFor('push-left')).toBe('slideleft');
+    expect(xfadeEffectFor('push-right')).toBe('slideright');
+  });
+  it('wipe/slide/dissolve 映射到 xfade 实际支持的名称', () => {
+    expect(xfadeEffectFor('wipe-left')).toBe('wipeleft');
+    expect(xfadeEffectFor('wipe-right')).toBe('wiperight');
+    expect(xfadeEffectFor('slide-left')).toBe('slideleft');
+    expect(xfadeEffectFor('slide-right')).toBe('slideright');
+    expect(xfadeEffectFor('dissolve')).toBe('fade');
+    expect(xfadeEffectFor('cut')).toBe('fade');
+    expect(xfadeEffectFor('unknown')).toBe('fade');
   });
 });
 

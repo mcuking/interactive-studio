@@ -155,4 +155,68 @@ describe('真实 FFmpeg + HTTP 成片导出', () => {
     };
     expect(yellow(before)).toBeGreaterThan(150);
   });
+
+  it('方向转场真实导出：push 使用受支持的滑动，wipe 与链式 xfade 确实改变成片画面', { timeout: 120_000 }, async () => {
+    const colors = { red: 'ff0000', blue: '0000ff', green: '00ff00', yellow: 'ffff00' };
+    const sources: Record<string, string> = {};
+    for (const [name, color] of Object.entries(colors)) {
+      const file = path.join(root, `${name}.mp4`);
+      run(ffmpegPath(), [
+        '-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `color=c=0x${color}:s=320x180:r=30:d=2`,
+        '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-an', file,
+      ]);
+      sources[name] = 'data:video/mp4;base64,' + readFileSync(file).toString('base64');
+    }
+    const project = store.createProject({ title: '方向转场验收', idea: 'test', aspect: '16:9', style: 'x', variables: [], status: 'draft' });
+    const node = {
+      id: 'node-real-transitions', projectId: project.id, sceneNo: '1.1', title: '方向转场', sceneDesc: '', dialogues: [], options: [],
+      isStart: true, isEnding: true, position: { x: 0, y: 0 }, status: 'done', interactions: [], shotScript: null, storyboardUrl: null, videoUrl: null,
+    };
+    store.upsertNode(node as never);
+    const source = (name: keyof typeof colors) => sources[name]!;
+    store.upsertTimeline({
+      nodeId: node.id, updatedAt: Date.now(), tracks: [
+        { id: 'main', kind: 'video', muted: false, clips: [
+          // 每段 1.5s；第二个起以 0.6s 重叠入场：push-left 起点 0.9s、wipe-right 起点 1.8s、push-right 起点 2.7s。
+          { id: 't1', sourceUrl: source('red'), in: 0.1, out: 1.6, volume: 1, transition: 'cut' },
+          { id: 't2', sourceUrl: source('blue'), in: 0.1, out: 1.6, volume: 1, transition: 'push-left', transitionSec: 0.6 },
+          { id: 't3', sourceUrl: source('green'), in: 0.1, out: 1.6, volume: 1, transition: 'wipe-right', transitionSec: 0.6 },
+          { id: 't4', sourceUrl: source('yellow'), in: 0.1, out: 1.6, volume: 1, transition: 'push-right', transitionSec: 0.6 },
+        ] },
+      ],
+    } as never);
+    const res = await app.inject({ method: 'POST', url: `/api/nodes/${node.id}/export`, payload: { quality: '540p' } });
+    expect(res.statusCode, res.body).toBe(200);
+    const job = await waitJob(res.json().data.id);
+    const stored = exportService.getStored(job.id);
+    expect(job.status, stored?.diagnostic ?? job.error).toBe('success');
+    expect(job).toMatchObject({ width: 960, height: 540, fps: 30 });
+    expect(job.durationSec).toBeCloseTo(4.2, 1);
+    const file = path.join(outDir, `${job.id}.mp4`);
+    const frame = (sec: number) => spawnSync(ffmpegPath(), [
+      '-v', 'error', '-ss', String(sec), '-i', file, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-',
+    ], { maxBuffer: 16 * 1024 * 1024 }).stdout;
+    const pixel = (buf: Buffer, x: number, y: number) => {
+      const i = (y * 960 + x) * 3;
+      return [buf[i]!, buf[i + 1]!, buf[i + 2]!] as const;
+    };
+    const isRed = ([r, g, b]: readonly number[]) => r > 170 && g < 90 && b < 90;
+    const isBlue = ([r, g, b]: readonly number[]) => b > 170 && r < 90 && g < 90;
+    const isGreen = ([r, g, b]: readonly number[]) => g > 170 && r < 90 && b < 90;
+    const isYellow = ([r, g, b]: readonly number[]) => r > 170 && g > 170 && b < 90;
+    const sample = (sec: number, left: (rgb: readonly number[]) => boolean, right: (rgb: readonly number[]) => boolean) => {
+      const buf = frame(sec);
+      expect(buf.length).toBe(960 * 540 * 3);
+      // 取重叠区中点的左右四分之一区域，验证方向而不是只验证编码成功。
+      return { left: left(pixel(buf, 240, 270)), right: right(pixel(buf, 720, 270)) };
+    };
+    // push-left 映射 slideleft：红画面向左滑出、蓝画面从右侧滑入。
+    expect(sample(1.2, isRed, isBlue)).toEqual({ left: true, right: true });
+    // wipe-right：绿画面从左侧擦入，右半仍是蓝画面。
+    expect(sample(2.1, isGreen, isBlue)).toEqual({ left: true, right: true });
+    // push-right 映射 slideright：黄画面从左侧推入，绿画面被推到右侧。
+    expect(sample(3.0, isYellow, isGreen)).toEqual({ left: true, right: true });
+    // 末段完全进入后整帧为黄，证明没有残留旧画面。
+    expect(sample(4.0, isYellow, isYellow)).toEqual({ left: true, right: true });
+  });
 });

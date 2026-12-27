@@ -12,6 +12,24 @@ import { ExportError, killReasonMessage } from './export-errors.js';
 import { ffmpegPath, ffprobePath, materializeMedia, probeMediaFile, runCapture, type ProcessResult } from './media.js';
 
 export interface RenderProgress { stage: 'rendering' | 'verifying'; fraction: number }
+
+/**
+ * 把共享时间轴的转场枚举映射到 ffmpeg-static 的 xfade 选项。
+ * 该二进制不识别 pushleft/pushright；slideleft/slideright 会同时平移出、入场画面，
+ * 与“推移”的视觉语义一致，因此作为 push 的兼容映射（不能把不存在的选项交给 FFmpeg）。
+ */
+export function xfadeEffectFor(transition: string): string {
+  switch (transition) {
+    case 'wipe-left': return 'wipeleft';
+    case 'wipe-right': return 'wiperight';
+    case 'slide-left':
+    case 'push-left': return 'slideleft';
+    case 'slide-right':
+    case 'push-right': return 'slideright';
+    case 'dissolve': return 'fade';
+    default: return 'fade';
+  }
+}
 export interface RenderOptions {
   tracks: TimelineTrack[];
   outputPath: string;
@@ -293,11 +311,7 @@ export async function renderTimeline(opts: RenderOptions): Promise<RenderArtifac
       if (clip.dissolveIn > 0.001) {
         next = `vx${i}`;
         const offset = round6(clip.timelineStart);
-        const effect: Record<string, string> = {
-          dissolve: 'fade', 'wipe-left': 'wipeleft', 'wipe-right': 'wiperight',
-          'slide-left': 'slideleft', 'slide-right': 'slideright', 'push-left': 'pushleft', 'push-right': 'pushright',
-        };
-        filters.push(`[${current}][${segLabels[i]!}]xfade=transition=${effect[clip.transition] ?? 'fade'}:duration=${round6(clip.dissolveIn)}:offset=${offset}[${next}]`);
+        filters.push(`[${current}][${segLabels[i]!}]xfade=transition=${xfadeEffectFor(clip.transition)}:duration=${round6(clip.dissolveIn)}:offset=${offset}[${next}]`);
       } else {
         next = `vc${i}`;
         filters.push(`[${current}][${segLabels[i]!}]concat=n=2:v=1:a=0[${next}]`);
