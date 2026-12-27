@@ -27,7 +27,7 @@
       <main class="center">
         <StoryCanvas
           :nodes="store.nodes"
-          @select="n => selected = n"
+          @select="selectNode"
           @connect="onConnect"
         />
       </main>
@@ -35,22 +35,33 @@
       <aside class="right">
         <NodeEditor
           :node="selected" :all-nodes="store.nodes"
-          @changed="reload" @deleted="onDeleted"
+          :can-remove="canRemoveSelectedNode"
+          @changed="reload" @deleted="onDeleted" @remove-settled="onRemoveSettled"
         />
-        <TimelineEditor v-if="selected" :node-id="selected.id" :node-title="selected.sceneNo + ' ' + selected.title" :video-url="selected.videoUrl" />
+        <p v-if="orphanedNodeId && selected?.id === orphanedNodeId" class="orphan-warning" role="alert" data-testid="timeline-orphaned-warning">
+          当前节点已不在服务器上，本页的时间轴草稿仍保留。可复制需要的内容；保存会失败，放弃草稿或切换节点后将关闭编辑器。
+        </p>
+        <TimelineEditor ref="timelineEditor" v-if="selected" :node-id="selected.id" :node-title="selected.sceneNo + ' ' + selected.title" :video-url="selected.videoUrl" />
         <ExportPanel :project-id="projectId" :node-id="selected?.id" :release-id="latestReleaseId" />
         <QueuePanel :project-id="projectId" :tasks="store.tasks" @changed="reload" />
       </aside>
     </div>
+    <UnsavedChangesDialog
+      v-if="discardPrompt"
+      :prompt="discardPrompt"
+      @confirm="unsavedGuard.confirmDiscard()"
+      @cancel="unsavedGuard.cancelDiscard()"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router';
 import { api } from '../api';
 import { useStudioStore } from '../store';
 import { nanoid } from '../utils';
+import { UnsavedGuard, type DiscardPrompt } from '../unsaved-guard';
 import PipelinePanel from '../components/PipelinePanel.vue';
 import AssetPanel from '../components/AssetPanel.vue';
 import StoryCanvas from '../components/StoryCanvas.vue';
@@ -58,6 +69,7 @@ import NodeEditor from '../components/NodeEditor.vue';
 import TimelineEditor from '../components/TimelineEditor.vue';
 import ExportPanel from '../components/ExportPanel.vue';
 import QueuePanel from '../components/QueuePanel.vue';
+import UnsavedChangesDialog from '../components/UnsavedChangesDialog.vue';
 import type { Release, StoryNode } from '@interactive-studio/shared';
 
 const route = useRoute();
@@ -66,6 +78,12 @@ const store = useStudioStore();
 const projectId = route.params.id as string;
 
 const selected = ref<StoryNode | null>(null);
+const timelineEditor = ref<InstanceType<typeof TimelineEditor> | null>(null);
+const discardPrompt = ref<DiscardPrompt | null>(null);
+const orphanedNodeId = ref<string | null>(null);
+let removingNodeId: string | null = null;
+const unsavedGuard = new UnsavedGuard(() => timelineEditor.value?.unsavedState() ?? { dirty: false, saving: false });
+const stopGuardSync = unsavedGuard.subscribe(() => { discardPrompt.value = unsavedGuard.pending; });
 const issues = ref<{ level: string; message: string }[]>([]);
 // 仅以后端成功返回的草稿准入结果为准；失败时保守禁用，不用本地旧 videoUrl 推测。
 const playable = ref(false);
@@ -84,13 +102,30 @@ onMounted(async () => {
     if (running) await reload();
   }, 1500);
 });
-onUnmounted(() => clearInterval(timer));
+onUnmounted(() => {
+  clearInterval(timer);
+  stopGuardSync();
+  unsavedGuard.dispose();
+});
 
 async function reload() {
   await store.loadAll(projectId);
   await refreshDraftPlayable();
   if (selected.value) {
-    selected.value = store.nodes.find(n => n.id === selected.value!.id) ?? null;
+    const id = selected.value.id;
+    const fresh = store.nodes.find(n => n.id === id);
+    if (fresh) {
+      selected.value = fresh;
+      if (orphanedNodeId.value === id) orphanedNodeId.value = null;
+    } else if (removingNodeId === id) {
+      // 删除请求尚未返回：保留编辑器，由 deleted 事件按节点 id 收尾。
+    } else if (unsavedGuard.needsProtection()) {
+      // 后台刷新发现节点已消失时不能静默卸载带草稿的编辑器；保留草稿并提示用户自行决定。
+      orphanedNodeId.value = id;
+    } else {
+      selected.value = null;
+      orphanedNodeId.value = null;
+    }
   }
   await validate();
 }
@@ -141,8 +176,35 @@ async function addNode() {
   await reload();
 }
 
-function onDeleted() {
-  selected.value = null;
+async function selectNode(node: StoryNode) {
+  if (removingNodeId || node.id === selected.value?.id) return;
+  const allowed = await unsavedGuard.requestDiscard(`切换到「${node.sceneNo} ${node.title}」`);
+  // 等待确认期间 store 可能已刷新；优先使用最新节点对象，但仅当目标 id 仍是用户选择的那一个。
+  if (!allowed || removingNodeId) return;
+  const fresh = store.nodes.find(n => n.id === node.id);
+  selected.value = fresh ?? node;
+  orphanedNodeId.value = null;
+}
+
+/** NodeEditor 在发出 DELETE 之前调用；只有用户明确放弃草稿才放行。 */
+async function canRemoveSelectedNode(): Promise<boolean> {
+  const node = selected.value;
+  if (!node || removingNodeId) return false;
+  const allowed = await unsavedGuard.requestDiscard(`删除当前节点「${node.sceneNo} ${node.title}」`);
+  if (allowed) removingNodeId = node.id;
+  return allowed;
+}
+
+function onRemoveSettled() {
+  // 删除失败（或请求结束）后解除对节点切换的短暂锁定。
+  removingNodeId = null;
+}
+
+function onDeleted(nodeId: string) {
+  // 删除请求期间用户可能已经切换到其他节点；只关闭真正被删除的那个编辑器。
+  if (selected.value?.id === nodeId) selected.value = null;
+  if (orphanedNodeId.value === nodeId) orphanedNodeId.value = null;
+  removingNodeId = null;
   void reload();
 }
 async function publish() {
@@ -168,6 +230,8 @@ async function publish() {
 }
 function goPlay() { router.push(`/play/${projectId}?mode=draft`); }
 function goRelease() { if (latestReleaseId.value) router.push(`/release/${latestReleaseId.value}`); }
+
+onBeforeRouteLeave(() => unsavedGuard.requestDiscard('离开当前页面'));
 </script>
 
 <style scoped>
@@ -182,4 +246,8 @@ function goRelease() { if (latestReleaseId.value) router.push(`/release/${latest
 .left { border-right: 1px solid var(--border); }
 .right { border-left: 1px solid var(--border); }
 .center { overflow: hidden; }
+.orphan-warning {
+  margin: 0; padding: 8px 10px; border: 1px solid rgba(217, 160, 54, .55); border-radius: 8px;
+  color: #ffd58a; font-size: 12px; line-height: 1.6;
+}
 </style>

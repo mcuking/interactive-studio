@@ -84,7 +84,7 @@
       <button class="ghost" @click="gen('script')">生成分镜脚本（Mock）</button>
       <button class="ghost" @click="gen('image')">生成示意图（Mock）</button>
       <button class="ghost" @click="gen('video')">生成 Mock 视频</button>
-      <button class="danger" @click="remove">删除节点</button>
+      <button class="danger" :disabled="removing" @click="remove">删除节点</button>
     </div>
   </div>
 </template>
@@ -95,12 +95,22 @@ import { api } from '../api';
 import type { StoryNode, GenerationTask, Effect } from '@interactive-studio/shared';
 import { nanoid } from '../utils';
 
-const props = defineProps<{ node: StoryNode | null; allNodes: StoryNode[] }>();
-const emit = defineEmits<{ (e: 'changed'): void; (e: 'deleted'): void }>();
+const props = defineProps<{
+  node: StoryNode | null;
+  allNodes: StoryNode[];
+  /** 可选的删除前确认（例如当前节点的未保存时间轴）；返回 false 时不发删除请求。 */
+  canRemove?: () => boolean | Promise<boolean>;
+}>();
+const emit = defineEmits<{
+  (e: 'changed'): void;
+  (e: 'deleted', nodeId: string): void;
+  (e: 'remove-settled'): void;
+}>();
 
 const draft = ref<StoryNode | null>(null);
 const effectsText = ref<string[]>([]);
 const error = ref('');
+const removing = ref(false);
 
 watch(() => props.node, n => {
   draft.value = n ? JSON.parse(JSON.stringify(n)) : null;
@@ -185,9 +195,20 @@ async function gen(stage: 'script' | 'image' | 'video') {
 }
 
 async function remove() {
-  if (!props.node) return;
-  await api.del(`/projects/${props.node.projectId}/nodes/${props.node.id}`);
-  emit('deleted');
+  if (!props.node || removing.value) return;
+  const node = props.node;
+  error.value = '';
+  removing.value = true;
+  try {
+    if (props.canRemove && !(await props.canRemove())) return;
+    await api.del(`/projects/${node.projectId}/nodes/${node.id}`);
+    emit('deleted', node.id);
+  } catch (e) {
+    error.value = (e as Error).message;
+  } finally {
+    removing.value = false;
+    emit('remove-settled');
+  }
 }
 </script>
 

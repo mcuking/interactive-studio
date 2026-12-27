@@ -119,10 +119,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, toRaw, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRaw, watch } from 'vue';
 import { api } from '../api';
 import { nanoid } from '../utils';
 import TimelinePlayer from './TimelinePlayer.vue';
+import { handleBeforeUnload, type UnsavedState } from '../unsaved-guard';
 import {
   assignOptionalNumber, createSaveSnapshot, reduceSaveFailure, reduceSaveSuccess, saveRequestBody, timelineVersion,
 } from '../timeline-save';
@@ -477,6 +478,20 @@ async function save() {
     if (props.nodeId === nodeId && loadToken === loadTokenAtSend) saving.value = false;
   }
 }
+
+/** 供父级离开闸门读取实时状态：失败/冲突仍 dirty，保存中即使请求尚未结束也算受保护。 */
+function unsavedState(): UnsavedState {
+  return { dirty: dirty.value && timeline.value !== null, saving: saving.value };
+}
+
+function onBeforeUnload(event: BeforeUnloadEvent) {
+  handleBeforeUnload(event, unsavedState());
+}
+
+onMounted(() => window.addEventListener('beforeunload', onBeforeUnload));
+onBeforeUnmount(() => window.removeEventListener('beforeunload', onBeforeUnload));
+
+defineExpose({ unsavedState });
 </script>
 
 <style scoped>
