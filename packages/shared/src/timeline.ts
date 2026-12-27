@@ -123,7 +123,6 @@ export function buildTimelinePlan(timeline: Pick<Timeline, 'tracks'> | null | un
     const requested = typeof clip.transitionSec === 'number' && Number.isFinite(clip.transitionSec)
       ? Math.min(MAX_EXPLICIT_TRANSITION_SEC, Math.max(0, clip.transitionSec))
       : MAX_TRANSITION_SEC;
-    const overlapping = transition !== 'cut' && transition !== 'fade';
     const overlappingIn = transition === 'dissolve' || transition.startsWith('wipe-') || transition.startsWith('slide-') || transition.startsWith('push-');
     const index = planned.length;
     let start = cursor;

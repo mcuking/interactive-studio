@@ -325,3 +325,77 @@ describe('activeClipsAt：区间、透明度与增益', () => {
     expect(activeClipsAt(plan, 1)).toMatchObject([{ opacity: 1, gain: 0, sourceTime: 1 }]);
   });
 });
+
+describe('显式转场时长与扩展转场契约', () => {
+  it('规范化保留九种转场和全部显式时序字段且不共享引用', () => {
+    const raw = [video(['cut', 'fade', 'dissolve', 'wipe-left', 'wipe-right', 'slide-left', 'slide-right', 'push-left', 'push-right'].map((transition, i) =>
+      clip(`c${i}`, { transition: transition as TimelineClip['transition'], transitionSec: i / 10, startSec: i, fadeInSec: 0.25, fadeOutSec: 0.5 })))];
+    const result = normalizeTimelineTracks({ tracks: raw });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.tracks[0]!.clips.map(c => c.transition)).toEqual(['cut', 'fade', 'dissolve', 'wipe-left', 'wipe-right', 'slide-left', 'slide-right', 'push-left', 'push-right']);
+    expect(result.tracks[0]!.clips[8]).toMatchObject({ transitionSec: 0.8, startSec: 8, fadeInSec: 0.25, fadeOutSec: 0.5 });
+    raw[0]!.clips[8]!.transitionSec = 1;
+    expect(result.tracks[0]!.clips[8]!.transitionSec).toBe(0.8);
+  });
+
+  it.each([-0.01, 10.01, NaN, Infinity, '1'])('拒绝非法显式转场时长 %j 并指明片段', value => {
+    const result = normalizeTimelineTracks({ tracks: [video([clip('bad', { transitionSec: value as number })])] });
+    expect(result).toEqual({ ok: false, error: expect.stringContaining('转场时长无效') });
+  });
+
+  it('合法边界 0 与 10 秒保留，缺省沿用 0.5 秒', () => {
+    const raw = [clip('zero', { transition: 'dissolve', transitionSec: 0 }), clip('max', { transition: 'wipe-left', transitionSec: 10 }), clip('default', { transition: 'push-right' }), clip('cut', { transition: 'cut', transitionSec: 10 })];
+    const normalized = normalizeTimelineTracks({ tracks: [video(raw)] });
+    expect(normalized.ok).toBe(true);
+    const plan = buildTimelinePlan({ tracks: raw.length ? [video(raw)] : [] });
+    expect(plan.clips[0]).toMatchObject({ transitionSec: 0, dissolveIn: 0, fadeIn: 0 });
+    expect(plan.clips[1]!.transitionSec).toBeCloseTo(2, 6);
+    expect(plan.clips[1]!.dissolveIn).toBeCloseTo(2, 6);
+    expect(plan.clips[2]!.transitionSec).toBeCloseTo(0.5, 6);
+    expect(plan.clips[2]!.dissolveIn).toBeCloseTo(0.5, 6);
+    expect(plan.clips[3]!.transitionSec).toBe(0);
+    expect(plan.clips[3]!.dissolveIn).toBe(0);
+  });
+
+  it('首段非 cut 只从黑场淡入并受自身时长一半限制', () => {
+    const plan = planOf([clip('solo', { out: 1.2, transition: 'wipe-left', transitionSec: 10 })]);
+    expect(plan.clips[0]).toMatchObject({ timelineStart: 0, fadeIn: 0.6, dissolveIn: 0, fadeOut: 0 });
+    expect(plan.duration).toBe(1.2);
+    expect(activeClipsAt(plan, 0.3)[0]).toMatchObject({ opacity: 0.5, visual: 'fade', transitionProgress: 0.5 });
+  });
+
+  it.each(['wipe-left', 'wipe-right', 'slide-left', 'slide-right', 'push-left', 'push-right', 'dissolve'] as const)('%s 重叠区不超过前后片段一半并暴露入场元数据', transition => {
+    const plan = planOf([clip('a', { out: 1 }), clip('b', { out: 0.8, transition, transitionSec: 10 }), clip('c', { out: 2, transition: 'cut' })]);
+    expect(plan.clips[0]!.dissolveOut).toBeCloseTo(0.4, 6);
+    expect(plan.clips[0]!.dissolveOutKind).toBe(transition);
+    expect(plan.clips[1]!.dissolveIn).toBeCloseTo(0.4, 6);
+    expect(plan.clips[1]!.transitionSec).toBeCloseTo(0.4, 6);
+    expect(plan.clips[1]!.timelineStart).toBeCloseTo(0.6, 6);
+    expect(plan.clips[2]!.timelineStart).toBeCloseTo(1.4, 6);
+    expect(plan.duration).toBeCloseTo(3.4, 6);
+    const half = activeClipsAt(plan, 0.8);
+    expect(half).toHaveLength(2);
+    expect(half[0]!.visual).toBe('none');
+    expect(half[1]!.visual).toBe(transition === 'dissolve' ? 'fade' : transition);
+    expect(half[1]!.transitionProgress).toBeCloseTo(0.5, 6);
+    expect(half[1]!.opacity).toBeCloseTo(transition === 'dissolve' ? 0.5 : 1, 6);
+    expect(activeClipsAt(plan, 1.2)).toHaveLength(1);
+    expect(activeClipsAt(plan, 1.2)[0]!.visual).toBe('none');
+  });
+
+  it('fade 不重叠但计入前后淡变，零时长关闭效果', () => {
+    const raw = [clip('a', { out: 4 }), clip('b', { out: 2, transition: 'fade', transitionSec: 1 }), clip('c', { out: 2, transition: 'slide-left', transitionSec: 0 })];
+    const plan = buildTimelinePlan({ tracks: [video(raw)] });
+    expect(plan.clips[0]!.fadeOut).toBe(1);
+    expect(plan.clips[1]!.fadeIn).toBe(1);
+    expect(plan.clips[1]!.dissolveIn).toBe(0);
+    expect(plan.clips[1]!.timelineStart).toBe(4);
+    expect(plan.clips[2]!.dissolveIn).toBe(0);
+    expect(plan.clips[2]!.timelineStart).toBe(6);
+    expect(plan.duration).toBe(8);
+    expect(activeClipsAt(plan, 3.5)[0]).toMatchObject({ opacity: 0.5, visual: 'none' });
+    expect(activeClipsAt(plan, 4.5)[0]).toMatchObject({ opacity: 0.5, visual: 'fade', transitionProgress: 0.5 });
+    expect(plan.clips[0]!.dissolveOutKind).toBeUndefined();
+  });
+});

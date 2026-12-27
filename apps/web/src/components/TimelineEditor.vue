@@ -227,7 +227,7 @@ const invalidClipIds = computed(() => {
 const validationError = computed<string | null>(() => {
   if (!timeline.value) return null;
   try {
-    const normalized = normalizeTimelineTracks(toRaw(timeline.value).tracks);
+    const normalized = normalizeTimelineTracks({ tracks: toRaw(timeline.value).tracks });
     return normalized.ok ? null : normalized.error;
   } catch (e) {
     return `时间轴无法校验：${errorText(e)}`;
