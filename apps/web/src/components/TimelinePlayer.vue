@@ -9,7 +9,7 @@
         preload="auto"
         playsinline
         muted
-        :style="{ opacity: slot.opacity, zIndex: slot.zIndex }"
+        :style="{ opacity: slot.opacity, zIndex: slot.zIndex, clipPath: slot.clipPath, transform: slot.transform }"
         @loadedmetadata="onReady(slot.index)"
         @canplay="onReady(slot.index)"
         @error="onMediaError(slot.index)"
@@ -59,7 +59,7 @@
  */
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import {
-  activeClipsAt, buildTimelinePlan, isVideoSource,
+  activeClipsAt, buildTimelinePlan, isVideoSource, previewTransitionStyles,
   type ActiveClip, type Timeline,
 } from '@interactive-studio/shared';
 
@@ -76,6 +76,10 @@ interface VideoSlot {
   sourceUrl: string;
   opacity: number;
   zIndex: number;
+  /** 方向擦除的裁剪区域；普通图层为 none。 */
+  clipPath: string;
+  /** 滑动/推入的位移；普通图层为 none。 */
+  transform: string;
   ready: boolean;
   failed: boolean;
   error: string;
@@ -86,7 +90,7 @@ interface VideoSlot {
 }
 
 const slots = reactive<VideoSlot[]>([0, 1].map(index => ({
-  index, clipId: null, sourceUrl: '', opacity: 0, zIndex: index,
+  index, clipId: null, sourceUrl: '', opacity: 0, zIndex: index, clipPath: 'none', transform: 'none',
   ready: false, failed: false, error: '', pendingSeek: false, playPending: false, generation: 0,
 })));
 const videoEls: [HTMLVideoElement | null, HTMLVideoElement | null] = [null, null];
@@ -198,6 +202,8 @@ function assignSlot(slot: VideoSlot, clip: { id: string; sourceUrl: string }) {
   slot.pendingSeek = true;
   slot.playPending = false;
   slot.zIndex = slot.index;
+  slot.clipPath = 'none';
+  slot.transform = 'none';
   slot.generation++;
   const el = videoEls[slot.index];
   if (!el) return;
@@ -306,6 +312,7 @@ function renderFrame(t: number, forceSeek: boolean) {
   const active = activeClipsAt(visualPlan.value, t);
   reconcileSlots(active);
   const activeMap = new Map(active.map(a => [a.clip.id, a]));
+  const transitionStyles = previewTransitionStyles(active);
   for (const slot of slots) {
     const el = videoEls[slot.index];
     if (!el) continue;
@@ -315,6 +322,8 @@ function renderFrame(t: number, forceSeek: boolean) {
       if (slot.opacity !== 0) slot.opacity = 0;
       el.muted = true;
       if (el.volume !== 0) el.volume = 0;
+      if (slot.clipPath !== 'none') slot.clipPath = 'none';
+      if (slot.transform !== 'none') slot.transform = 'none';
       continue;
     }
     // 叠化时下层保持不透明，由上层透明度 0→1 覆盖，避免两层半透明叠加发灰。
@@ -325,6 +334,12 @@ function renderFrame(t: number, forceSeek: boolean) {
     }
     if (slot.opacity !== visualOpacity) slot.opacity = visualOpacity;
     slot.zIndex = 10 + a.clip.index;
+    // 方向转场只改呈现，不干扰解码、时间同步和下一片段的预加载。
+    const transition = transitionStyles.get(a.clip.id);
+    const clipPath = transition?.clipPath ?? 'none';
+    const transform = transition?.transform ?? 'none';
+    if (slot.clipPath !== clipPath) slot.clipPath = clipPath;
+    if (slot.transform !== transform) slot.transform = transform;
     const effectiveGain = userMuted.value ? 0 : a.gain;
     const targetVolume = Math.min(1, Math.max(0, effectiveGain));
     if (Math.abs(el.volume - targetVolume) > 1e-4) el.volume = targetVolume;
@@ -488,6 +503,8 @@ function resetForNode() {
     slot.sourceUrl = '';
     slot.opacity = 0;
     slot.zIndex = slot.index;
+    slot.clipPath = 'none';
+    slot.transform = 'none';
     slot.ready = false;
     slot.failed = false;
     slot.error = '';

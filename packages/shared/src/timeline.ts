@@ -224,6 +224,57 @@ export function activeClipsAt(plan: TimelinePlan, time: number): ActiveClip[] {
   return active;
 }
 
+/** 浏览器预览中单个图层的额外 CSS 呈现；未出现的图层保持正常铺满画面。 */
+export interface PreviewTransitionStyle {
+  /** CSS clip-path；不裁剪时为 none。 */
+  clipPath: string;
+  /** CSS transform；不移位时为 none。 */
+  transform: string;
+}
+
+function previewPercent(fraction: number): string {
+  return `${Math.round(fraction * 1e6) / 1e4}%`;
+}
+
+/**
+ * 把到场的方向转场翻译为图层样式，与成片 FFmpeg xfade 的实际画面语义对齐：
+ * - wipe-left：旧画面固定，新画面从右向左擦入（裁剪新画面的左侧未覆盖区）；wipe-right 反向。
+ * - slide-* / push-*：新旧画面一起沿方向平移；push 在导出端使用同方向的 native slide 兼容实现。
+ * - fade / dissolve 由播放器的透明度呈现，不在这里添加裁剪或位移。
+ * 返回 Map 的键是片段 id；只包含需要裁剪或平移的图层。
+ */
+export function previewTransitionStyles(active: readonly ActiveClip[]): ReadonlyMap<string, PreviewTransitionStyle> {
+  const styles = new Map<string, PreviewTransitionStyle>();
+  for (const incoming of active) {
+    const visual = incoming.visual;
+    if (visual !== 'wipe-left' && visual !== 'wipe-right'
+      && visual !== 'slide-left' && visual !== 'slide-right'
+      && visual !== 'push-left' && visual !== 'push-right') continue;
+    const progress = Math.min(1, Math.max(0, Number.isFinite(incoming.transitionProgress) ? incoming.transitionProgress : 1));
+    if (visual === 'wipe-left') {
+      // xfade wipeleft 扩张的是右侧的新画面：左边界从右端移向左端。
+      styles.set(incoming.clip.id, { clipPath: `inset(0 0 0 ${previewPercent(1 - progress)})`, transform: 'none' });
+      continue;
+    }
+    if (visual === 'wipe-right') {
+      // xfade wiperight 的新画面从左侧扩张：右边界从左端移向右端。
+      styles.set(incoming.clip.id, { clipPath: `inset(0 ${previewPercent(1 - progress)} 0 0)`, transform: 'none' });
+      continue;
+    }
+    const movingLeft = visual === 'slide-left' || visual === 'push-left';
+    // 入场片段从出场侧滑到自己的最终位置；出场片段保留不透明并朝同方向让位。
+    const incomingShift = movingLeft ? 1 - progress : -(1 - progress);
+    styles.set(incoming.clip.id, { clipPath: 'none', transform: `translateX(${previewPercent(incomingShift)})` });
+    const outgoing = active.find(a => a.clip.index === incoming.clip.index - 1
+      && a.clip.dissolveOut > 0 && a.clip.dissolveOutKind === visual);
+    if (outgoing) {
+      const outgoingShift = movingLeft ? -progress : progress;
+      styles.set(outgoing.clip.id, { clipPath: 'none', transform: `translateX(${previewPercent(outgoingShift)})` });
+    }
+  }
+  return styles;
+}
+
 export type TracksValidation =
   | { ok: true; tracks: TimelineTrack[] }
   | { ok: false; error: string };
