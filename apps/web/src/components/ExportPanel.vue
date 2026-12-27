@@ -41,72 +41,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
-import { api } from '../api';
+import { onMounted, onUnmounted, watch } from 'vue';
 import type { ExportJob } from '@interactive-studio/shared';
+import { createExportJobs } from '../use-export-jobs';
 
 const props = defineProps<{ projectId: string; nodeId?: string | null; releaseId?: string }>();
-const jobs = ref<ExportJob[]>([]);
-const error = ref('');
-const notice = ref('');
-const busy = ref(false);
-let timer: ReturnType<typeof setTimeout> | null = null;
-let alive = true;
-
-const active = computed(() => jobs.value.some(j => j.status === 'queued' || j.status === 'running'));
-
-function schedule() {
-  if (timer) clearTimeout(timer);
-  timer = null;
-  if (!alive || !active.value) return;
-  timer = setTimeout(() => { void refresh(); }, 800);
-}
-async function refresh() {
-  if (!alive) return;
-  try {
-    const next = await api.get<ExportJob[]>(`/projects/${props.projectId}/exports`);
-    if (!alive) return;
-    jobs.value = next;
-    // 有任务结束时父级可借此刷新；本面板独立轮询直到没有 queued/running。
-    schedule();
-  } catch (e) {
-    if (!alive) return;
-    error.value = `读取导出任务失败：${e instanceof Error ? e.message : String(e)}`;
-    timer = setTimeout(() => { void refresh(); }, 2500);
-  }
-}
-async function start(kind: 'node' | 'project' | 'release') {
-  if (busy.value) return;
-  if (kind === 'node' && !props.nodeId) return;
-  busy.value = true;
-  error.value = '';
-  notice.value = '';
-  try {
-    if (kind === 'node') {
-      await api.post<ExportJob>(`/nodes/${props.nodeId}/export`, { quality: '720p' });
-      notice.value = '已提交当前节点导出。';
-    } else {
-      const releaseId = kind === 'release' ? props.releaseId : undefined;
-      await api.post<ExportJob>(`/projects/${props.projectId}/export`, { quality: '720p', ...(releaseId ? { releaseId } : {}) });
-      notice.value = kind === 'release' ? '已提交最新发布快照导出。' : '已提交项目草稿导出。';
-    }
-    await refresh();
-  } catch (e) {
-    error.value = `提交导出失败：${e instanceof Error ? e.message : String(e)}`;
-  } finally { busy.value = false; }
-}
-async function act(id: string, action: 'retry' | 'cancel') {
-  if (busy.value) return;
-  busy.value = true;
-  error.value = '';
-  try {
-    await api.post<ExportJob>(`/exports/${id}/${action}`);
-    notice.value = action === 'retry' ? '已创建新的重试任务，原任务记录保留。' : '已请求取消导出任务。';
-    await refresh();
-  } catch (e) {
-    error.value = `操作失败：${e instanceof Error ? e.message : String(e)}`;
-  } finally { busy.value = false; }
-}
+const { jobs, error, notice, busy, start: submit, act, refresh, setProject, mount, dispose } = createExportJobs();
+const start = (kind: 'node' | 'project' | 'release') => submit(kind, props.nodeId, props.releaseId);
 function statusText(j: ExportJob): string {
   if (j.status === 'running' && j.attempts > 1) return `进行中 · 第 ${j.attempts} 次尝试`;
   return { queued: '排队', running: '进行中', success: '完成', failed: '失败', cancelled: '已取消' }[j.status] ?? j.status;
@@ -122,9 +63,9 @@ function kindText(kind: ExportJob['kind']) { return kind === 'node' ? '节点成
 function downloadUrl(j: ExportJob) { return `${j.outputUrl}?download=1`; }
 function filename(j: ExportJob) { return `${j.label.replace(/[\\/:*?"<>|]+/g, '_').slice(0, 80) || j.id}.mp4`; }
 
-watch(() => props.projectId, () => { jobs.value = []; error.value = ''; notice.value = ''; void refresh(); });
-onMounted(() => { void refresh(); });
-onUnmounted(() => { alive = false; if (timer) clearTimeout(timer); });
+watch(() => props.projectId, id => setProject(id));
+onMounted(mount);
+onUnmounted(dispose);
 </script>
 
 <style scoped>
