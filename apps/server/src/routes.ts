@@ -403,7 +403,7 @@ export function registerRoutes(app: FastifyInstance): void {
     const source = node.videoUrl && node.videoUrl !== '' && !node.videoUrl.startsWith('data:image/') ? node.videoUrl : null;
     const duration = source === MOCK_VIDEO_URL ? MOCK_VIDEO_DURATION_SEC : 5;
     const fallback: Timeline = {
-      nodeId, updatedAt: Date.now(),
+      nodeId, updatedAt: Date.now(), version: 0,
       tracks: [{
         id: nanoid(8), kind: 'video', muted: false,
         clips: source
@@ -418,9 +418,34 @@ export function registerRoutes(app: FastifyInstance): void {
     if (!store.getNode(nodeId)) return reply.code(404).send(err('节点不存在'));
     const checked = normalizeTimelineTracks(req.body);
     if (!checked.ok) return reply.code(400).send(err(checked.error));
+    const body = (req.body ?? {}) as { expectedVersion?: unknown };
+    const header = req.headers['if-match'];
+    let expected: number | undefined;
+    if (body.expectedVersion !== undefined) {
+      if (typeof body.expectedVersion !== 'number' || !Number.isInteger(body.expectedVersion) || body.expectedVersion < 0) {
+        return reply.code(400).send(err('expectedVersion 必须是非负整数。'));
+      }
+      expected = body.expectedVersion;
+    }
+    if (header !== undefined) {
+      const raw = Array.isArray(header) ? header[0] : header;
+      const m = /^(?:W\/)?"?v?(\d+)"?$/.exec(String(raw).trim());
+      if (!m) return reply.code(400).send(err('If-Match 版本格式无效。'));
+      if (expected !== undefined && expected !== Number(m[1])) return reply.code(400).send(err('If-Match 与 expectedVersion 不一致。'));
+      expected = Number(m[1]);
+    }
     const t: Timeline = { nodeId, tracks: checked.tracks as TimelineTrack[], updatedAt: Date.now() };
-    store.upsertTimeline(t);
-    return ok(t);
+    const saved = store.saveTimelineVersioned(t, expected);
+    if (!saved.ok) {
+      return reply.code(409).send({
+        ok: false,
+        code: 'timeline_version_conflict',
+        error: '时间轴已被其他窗口更新。已保留服务器版本，请重新载入或另存副本后再合并，避免覆盖对方修改。',
+        current: { ...(saved.current ?? { nodeId, tracks: [], updatedAt: 0, version: 0 }), version: saved.current?.version ?? 0 },
+      });
+    }
+    reply.header('ETag', `"${saved.timeline.version}"`);
+    return ok(saved.timeline);
   });
 
   // ---------- 自由对话（M6，Mock LLM NPC） ----------

@@ -220,6 +220,18 @@ export const store = {
     db.prepare('INSERT OR REPLACE INTO timelines (node_id, data, updated_at) VALUES (?, ?, ?)')
       .run(t.nodeId, JSON.stringify(t), t.updatedAt);
   },
+  /** 同步比较并递增单调版本，避免异步保存乱序或双端静默覆盖。expected 为 undefined 时保留旧客户端无条件写入行为。 */
+  saveTimelineVersioned(t: Timeline, expected: number | undefined): { ok: true; timeline: Timeline } | { ok: false; current: Timeline | null } {
+    return db.transaction(() => {
+      const current = get<Timeline>('SELECT data FROM timelines WHERE node_id = ?', t.nodeId) ?? null;
+      const currentVersion = current ? (current.version ?? 1) : 0;
+      if (expected !== undefined && expected !== currentVersion) return { ok: false as const, current };
+      const timeline: Timeline = { ...t, version: currentVersion + 1 };
+      db.prepare('INSERT OR REPLACE INTO timelines (node_id, data, updated_at) VALUES (?, ?, ?)')
+        .run(timeline.nodeId, JSON.stringify(timeline), timeline.updatedAt);
+      return { ok: true as const, timeline };
+    })();
+  },
 
   // PlayStats（自增式聚合）
   bumpStats(releaseId: string, patch: { play?: boolean; completion?: boolean; optionId?: string }): PlayStats {
